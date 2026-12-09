@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>文曲星文件系统与字库工作台 (WQX FS &amp; Font Studio)</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">WQX</div>
+      <div>
+        <h1>文曲星文件系统与字库工作台</h1>
+        <p class="subtitle">纯前端离线工具 · 支持 NC2000 / FC42 / NC2600 / NC3000 / TC1000 真实镜像读写、CCG.BIN 字库提取与 NAND 校验转换</p>
+      </div>
+    </div>
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="fs" role="tab">文件系统管理</button>
+      <button class="tab" data-tab="font" role="tab">CCG 字库与图标</button>
+      <button class="tab" data-tab="nand" role="tab">NAND ↔ DAT 校验</button>
+    </nav>
+  </header>
+
+  <main class="workspace">
+    <!-- ==================== TAB 1: 文件系统管理 ==================== -->
+    <section id="panel-fs" class="panel active">
+      <div class="card mount-bar">
+        <div class="mount-inputs">
+          <label class="file-btn">
+            <span>选择 .nor 镜像</span>
+            <input type="file" id="input-nor" accept=".nor,.bin" />
+          </label>
+          <span id="label-nor" class="file-status">未选择 .nor</span>
+
+          <label class="file-btn">
+            <span>选择 .nand / .nand.gz 镜像</span>
+            <input type="file" id="input-nand" accept=".nand,.gz,.bin" />
+          </label>
+          <span id="label-nand" class="file-status">未选择 .nand</span>
+        </div>
+        <div class="mount-actions">
+          <button id="btn-export-nor" class="btn secondary" disabled>导出 .nor</button>
+          <button id="btn-export-nand" class="btn primary" disabled>导出 .nand</button>
+        </div>
+      </div>
+
+      <div id="fs-empty" class="empty-state card">
+        <h2>请加载真实的文曲星 .nor 与 .nand 镜像</h2>
+        <p>本工具不包含任何模拟或演示数据，所有目录树、文件内容、空间位图与字库均直接从您选择的真实 ROM 镜像解析。</p>
+        <ul class="hint-list">
+          <li>支持 512 KB NOR（2 KB 扇区：NC2000 / FC42 / NC2600）与 1024 KB NOR（4 KB 扇区：NC3000 / TC1000）。</li>
+          <li>支持直接加载原始 <code>.nand</code>、WqxFixer <code>+2B</code> 备份或 <code>.nand.gz</code> 压缩镜像。</li>
+          <li>所有导入、新建目录、删除操作均在浏览器本地内存中按 Copy-on-Write 与 24-bit ECC/XOR/16-bit 块校验和规范执行，点击右上角即可导出修改后的镜像。</li>
+        </ul>
+      </div>
+
+      <div id="fs-loaded" class="hidden">
+        <div id="fs-stats" class="stats-grid"></div>
+
+        <div class="fs-layout">
+          <div class="card fs-browser">
+            <div class="toolbar">
+              <div id="breadcrumb" class="breadcrumb"></div>
+              <div class="toolbar-actions">
+                <label class="btn primary small">
+                  导入文件
+                  <input type="file" id="input-import-file" multiple />
+                </label>
+                <button id="btn-mkdir" class="btn secondary small">新建目录</button>
+                <button id="btn-load-ccg" class="btn accent small" disabled>加载 CCG.BIN 到字库</button>
+              </div>
+            </div>
+
+            <div class="table-wrap">
+              <table class="file-table">
+                <thead>
+                  <tr>
+                    <th>名称</th>
+                    <th>类型</th>
+                    <th class="num">大小</th>
+                    <th class="num">块数</th>
+                    <th class="num">Inode</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody id="file-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card fs-inspector">
+            <div class="inspector-head">
+              <h3 id="inspector-title">文件预览</h3>
+              <div class="inspector-tabs">
+                <button class="mini-tab active" data-view="hex">Hex</button>
+                <button class="mini-tab" data-view="gbk">GBK 文本</button>
+                <button id="btn-export-selected" class="btn primary small" disabled>导出文件</button>
+              </div>
+            </div>
+            <div id="inspector-meta" class="inspector-meta">点击左侧文件查看内容与十六进制数据</div>
+            <pre id="inspector-body" class="inspector-body"></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: CCG 字库与图标 ==================== -->
+    <section id="panel-font" class="panel">
+      <div class="card mount-bar">
+        <div class="mount-inputs">
+          <label class="file-btn">
+            <span>选择 CCG.BIN 文件</span>
+            <input type="file" id="input-ccg" accept=".bin,.BIN" />
+          </label>
+          <span id="label-ccg" class="file-status">未加载 CCG.BIN（可在“文件系统管理”加载 ROM 后自动提取，或直接上传）</span>
+        </div>
+        <div class="mount-actions">
+          <button id="btn-exp-gbk16" class="btn primary small" disabled>导出 GBK 16×16 (.bin)</button>
+          <button id="btn-exp-gbk12" class="btn primary small" disabled>导出 GBK 12×12 (.bin)</button>
+          <button id="btn-exp-asc16" class="btn secondary small" disabled>导出 ASCII 8×16</button>
+          <button id="btn-exp-asc12" class="btn secondary small" disabled>导出 ASCII 6×12</button>
+          <button id="btn-exp-icons-h" class="btn secondary small" disabled>导出 570 图标 (.h)</button>
+          <button id="btn-exp-icons-png" class="btn accent small" disabled>导出图标图集 (.png)</button>
+        </div>
+      </div>
+
+      <div id="font-empty" class="empty-state card">
+        <h2>请加载真实的文曲星 CCG.BIN 字库文件</h2>
+        <p>标准 <code>/sysdir/CCG.BIN</code> 大小为 1,212,416 字节，包含 16×16 / 12×12 汉字与符号、8×16 / 6×12 半角 ASCII 以及 570 个 16×16 图形图标。</p>
+      </div>
+
+      <div id="font-loaded" class="hidden">
+        <div class="card font-preview-card">
+          <div class="preview-controls">
+            <input type="text" id="preview-text" value="文曲星 NC2000 字体渲染测试 0123456789 ABCxyz" placeholder="输入任意中文、英文、数字或标点进行点阵渲染..." />
+            <select id="preview-size">
+              <option value="16">16×16 全角 + 8×16 半角</option>
+              <option value="12">12×12 全角 + 6×12 半角</option>
+            </select>
+            <select id="preview-scale">
+              <option value="2">2x</option>
+              <option value="3" selected>3x</option>
+              <option value="4">4x</option>
+            </select>
+            <select id="preview-theme">
+              <option value="lcd">经典文曲星绿屏 LCD</option>
+              <option value="dark">高对比深色点阵</option>
+            </select>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="text-canvas"></canvas>
+          </div>
+        </div>
+
+        <div class="font-bottom-grid">
+          <div class="card icon-gallery-card">
+            <div class="toolbar">
+              <h3>570 个 16×16 专属图标（映射到 GBK 0xAAA1..0xAFFE / 0xF8A1..0xF8A6）</h3>
+              <input type="number" id="icon-jump" min="0" max="569" placeholder="跳转编号 0-569" class="jump-input" />
+            </div>
+            <div id="icon-grid" class="icon-grid"></div>
+          </div>
+
+          <div class="card icon-detail-card">
+            <h3>图标点阵详情</h3>
+            <canvas id="icon-zoom-canvas" width="160" height="160"></canvas>
+            <div id="icon-meta" class="inspector-meta">点击左侧任意图标查看 GBK 码位与 32 字节点阵</div>
+            <pre id="icon-hex" class="inspector-body small-pre"></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: NAND <-> DAT 校验 ==================== -->
+    <section id="panel-nand" class="panel">
+      <div class="converter-grid">
+        <div class="card">
+          <h2>NAND → DAT（剥离 OOB 校验区）</h2>
+          <p class="desc">支持模拟器裸镜像（<code>16896 × N</code>）、WqxFixer 备份（<code>16896 × N + 2</code>）及 <code>.nand.gz</code>，校验每块 16-bit 校验和并输出纯 16 KB 块数据。</p>
+          <label class="file-btn">
+            <span>选择 .nand / .nand.gz 文件</span>
+            <input type="file" id="input-conv-nand" accept=".nand,.gz,.bin" />
+          </label>
+          <pre id="conv-nand-info" class="inspector-body small-pre">尚未选择文件</pre>
+          <button id="btn-do-nand2dat" class="btn primary" disabled>导出 .dat 纯数据文件</button>
+        </div>
+
+        <div class="card">
+          <h2>DAT → NAND（重新生成 24-bit ECC / XOR / 块校验和）</h2>
+          <p class="desc">将 <code>16384 × N</code> 字节的纯数据文件按文曲星规范重建每页 24-bit ECC、<code>0xAA</code> 标记、XOR 及第 31 页 16-bit 块校验和。</p>
+          <label class="file-btn">
+            <span>选择 .dat 文件</span>
+            <input type="file" id="input-conv-dat" accept=".dat,.bin" />
+          </label>
+          <div class="form-row">
+            <label>起始逻辑块号 (Hex)
+              <input type="text" id="conv-start-blk" value="0002" maxlength="4" />
+            </label>
+            <label>输出格式
+              <select id="conv-out-format">
+                <option value="raw">模拟器裸镜像 (16896×N)</option>
+                <option value="wqxfixer">WqxFixer 备份 (16896×N+2)</option>
+              </select>
+            </label>
+            <label>版本字节 (Hex)
+              <input type="text" id="conv-ver-byte" value="31" maxlength="2" />
+            </label>
+          </div>
+          <pre id="conv-dat-info" class="inspector-body small-pre">尚未选择文件</pre>
+          <button id="btn-do-dat2nand" class="btn primary" disabled>生成并导出 .nand 镜像</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script defer src="src/gbk-codec.js"></script>
+  <script defer src="src/wqx-nand.js"></script>
+  <script defer src="src/wqx-fs.js"></script>
+  <script defer src="src/wqx-ccg.js"></script>
+  <script defer src="src/app.js"></script>
+</body>
+</html>
