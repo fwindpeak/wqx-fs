@@ -1,19 +1,34 @@
 /**
- * 文曲星文件系统与字库工作台 - 纯前端交互控制器（零演示数据）
+ * WQX Studio — 文曲星镜像文件系统工作台交互控制器（零外部依赖）
  */
 (function () {
-  const { WqxGbk, WqxNand, WqxFs, WqxCcg } = window;
+  const { WqxGbk, WqxNand, WqxArchive, WqxFs, WqxCcg } = window;
 
   const state = {
     norBytes: null,
     norName: '',
     nandBytes: null,
     nandName: '',
+    nand0Bytes: null,
+    nand0Name: '',
+    sourceArchiveName: '',
+    sourceArchiveType: null, // 'zip' | 'lavadevice' | null
+    archiveNorEntryPath: '',
+    archiveNandEntryPath: '',
+    archiveNand0EntryPath: '',
+    extraArchiveEntries: [],
+
     fs: null,
     dirStack: [{ id: 0, name: '/' }],
+    sortMode: 'raw', // 'raw' | 'name-asc' | 'name-desc'
+    dirsFirst: true,
+    searchQuery: '',
+    checkedIds: new Set(),
+
     selectedEntry: null,
     selectedBytes: null,
-    inspectorView: 'hex',
+    inspectorView: 'hex', // 'hex' | 'gbk' | 'edit'
+
     ccgFont: null,
     convNandBytes: null,
     convNandName: '',
@@ -37,21 +52,23 @@
     const a = document.createElement('a');
     a.href = url;
     a.download = filename;
+    document.body.appendChild(a);
     a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  }
+
+  function downloadMultiple(items) {
+    items.forEach((item, idx) => {
+      setTimeout(() => downloadBlob(item.bytes, item.name, item.mime), idx * 220);
+    });
   }
 
   async function readFileBytesMaybeGzip(file) {
     const buf = await file.arrayBuffer();
     const bytes = new Uint8Array(buf);
-    if (file.name.toLowerCase().endsWith('.gz') || (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b)) {
-      if (typeof DecompressionStream === 'undefined') {
-        throw new Error('当前浏览器不支持原生 gzip 解压，请先解压 .gz 后再加载');
-      }
-      const ds = new DecompressionStream('gzip');
-      const stream = new Blob([bytes]).stream().pipeThrough(ds);
-      const decompressed = await new Response(stream).arrayBuffer();
-      return new Uint8Array(decompressed);
+    if (file.name.toLowerCase().endsWith('.gz') || WqxArchive.isGzipBuffer(bytes)) {
+      return WqxArchive.gunzip(bytes);
     }
     return bytes;
   }
@@ -81,54 +98,178 @@
       lines.push(`${off.toString(16).padStart(6, '0')}  ${hex.slice(0, 8).join(' ')}  ${hex.slice(8).join(' ')}  |${ascii}|`);
     }
     if (bytes.length > maxLen) {
-      lines.push(`\n... 已截断显示前 ${maxLen} 字节（完整大小 ${bytes.length.toLocaleString()} 字节，点击右上角导出完整文件）`);
+      lines.push(`\n... 仅显示前 ${maxLen} 字节（完整大小 ${bytes.length.toLocaleString()} 字节，点击右上角导出完整文件）`);
     }
     return lines.join('\n');
   }
 
-  // ==================== Tabs ====================
-  document.querySelectorAll('.tab').forEach((btn) => {
+  function escapeHtml(str) {
+    return String(str).replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+  }
+
+  // ==================== Navigation Tabs ====================
+  document.querySelectorAll('.nav-tab').forEach((btn) => {
     btn.addEventListener('click', () => {
-      document.querySelectorAll('.tab').forEach((b) => b.classList.remove('active'));
+      document.querySelectorAll('.nav-tab').forEach((b) => {
+        b.classList.remove('active');
+        b.setAttribute('aria-selected', 'false');
+      });
       document.querySelectorAll('.panel').forEach((p) => p.classList.remove('active'));
       btn.classList.add('active');
+      btn.setAttribute('aria-selected', 'true');
       $(`panel-${btn.dataset.tab}`).classList.add('active');
     });
   });
 
-  // ==================== TAB 1: Filesystem ====================
+  // ==================== Firmware Import & Mount ====================
+  function updateSlotCards() {
+    const norCard = $('slot-nor');
+    const nandCard = $('slot-nand');
+    const nand0Card = $('slot-nand0');
+
+    if (state.norBytes) {
+      norCard.classList.add('filled');
+      $('label-nor').textContent = `${state.norName} (${formatSize(state.norBytes.length)})`;
+    } else {
+      norCard.classList.remove('filled');
+      $('label-nor').textContent = '未选择 NOR 镜像';
+    }
+
+    if (state.nandBytes) {
+      nandCard.classList.add('filled');
+      $('label-nand').textContent = `${state.nandName} (${formatSize(state.nandBytes.length)})`;
+    } else {
+      nandCard.classList.remove('filled');
+      $('label-nand').textContent = '未选择 NAND 镜像';
+    }
+
+    if (state.nand0Bytes) {
+      nand0Card.classList.add('filled');
+      $('label-nand0').textContent = `${state.nand0Name} (${formatSize(state.nand0Bytes.length)})`;
+    } else {
+      nand0Card.classList.remove('filled');
+      $('label-nand0').textContent = '未提供时导出自动合成';
+    }
+  }
+
   function tryMount() {
+    updateSlotCards();
     if (!state.norBytes || !state.nandBytes) return;
     try {
-      state.fs = new WqxFs.WqxFileSystem(state.norBytes, state.nandBytes);
+      state.fs = new WqxFs.WqxFileSystem(state.norBytes, state.nandBytes, { nand0: state.nand0Bytes });
       state.dirStack = [{ id: 0, name: '/' }];
+      state.checkedIds.clear();
       state.selectedEntry = null;
       state.selectedBytes = null;
+      state.searchQuery = '';
+      $('fs-search').value = '';
+      $('export-nor-format').value = 'auto';
+
       $('fs-empty').classList.add('hidden');
       $('fs-loaded').classList.remove('hidden');
-      $('btn-export-nor').disabled = false;
-      $('btn-export-nand').disabled = false;
+
       const hasCcg = !!state.fs.findByPath('/sysdir/CCG.BIN');
-      $('btn-load-ccg').disabled = !hasCcg;
-      renderFsStats();
+      $('btn-load-ccg').classList.toggle('hidden', !hasCcg);
+      $('btn-export-zip-label').textContent = state.sourceArchiveType === 'lavadevice' ? '打包导出 .lavadevice' : '打包导出 .zip';
+
+      renderFirmwareBar();
       renderDirectory();
       renderInspector();
-      showToast(`挂载成功：${state.fs.signature}（${state.fs.inodes.size} 个活跃 Inode）`);
+      showToast(`已挂载 ${state.fs.signature}（${state.fs.norFormatLabel}，${state.fs.inodes.size} 个活跃 Inode）`);
     } catch (err) {
       state.fs = null;
       showToast(`挂载失败：${err.message}`, true);
     }
   }
 
+  async function handleIncomingFirmwareFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (files.length === 0) return;
+    try {
+      const loaded = await Promise.all(
+        files.map(async (f) => ({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) }))
+      );
+      const bundle = await WqxArchive.parseFirmwareBundle(loaded);
+
+      if (bundle.sourceArchiveType) {
+        state.sourceArchiveName = bundle.sourceArchiveName;
+        state.sourceArchiveType = bundle.sourceArchiveType;
+        state.archiveNorEntryPath = bundle.archiveNorEntryPath;
+        state.archiveNandEntryPath = bundle.archiveNandEntryPath;
+        state.archiveNand0EntryPath = bundle.archiveNand0EntryPath;
+        state.extraArchiveEntries = bundle.extraArchiveEntries;
+      }
+
+      if (bundle.norBytes) {
+        state.norBytes = bundle.norBytes;
+        state.norName = bundle.norName;
+      }
+      if (bundle.nandBytes) {
+        state.nandBytes = bundle.nandBytes;
+        state.nandName = bundle.nandName;
+      }
+      if (bundle.nand0Bytes) {
+        state.nand0Bytes = bundle.nand0Bytes;
+        state.nand0Name = bundle.nand0Name;
+      }
+
+      updateSlotCards();
+      if (state.norBytes && state.nandBytes) {
+        tryMount();
+      } else {
+        const missing = !state.norBytes ? '.nor' : '.nand';
+        showToast(`已加载部分固件，请继续补充 ${missing} 文件`);
+      }
+      if (bundle.warnings.length > 0 && !state.fs) {
+        showToast(bundle.warnings[0], true);
+      }
+    } catch (err) {
+      showToast(`固件解析失败：${err.message}`, true);
+    }
+  }
+
+  // Dropzone events
+  const dropzone = $('firmware-dropzone');
+  const bundleInput = $('input-bundle');
+
+  dropzone.addEventListener('click', () => bundleInput.click());
+  dropzone.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      bundleInput.click();
+    }
+  });
+  bundleInput.addEventListener('change', (e) => {
+    handleIncomingFirmwareFiles(e.target.files);
+    e.target.value = '';
+  });
+
+  ['dragenter', 'dragover'].forEach((ev) => {
+    dropzone.addEventListener(ev, (e) => {
+      e.preventDefault();
+      dropzone.classList.add('is-dragging');
+    });
+  });
+  ['dragleave', 'drop'].forEach((ev) => {
+    dropzone.addEventListener(ev, (e) => {
+      e.preventDefault();
+      dropzone.classList.remove('is-dragging');
+    });
+  });
+  dropzone.addEventListener('drop', (e) => {
+    if (e.dataTransfer && e.dataTransfer.files) {
+      handleIncomingFirmwareFiles(e.dataTransfer.files);
+    }
+  });
+
+  // Individual slot pickers
   $('input-nor').addEventListener('change', async (e) => {
     const file = e.target.files[0];
+    e.target.value = '';
     if (!file) return;
     try {
       state.norBytes = await readFileBytesMaybeGzip(file);
       state.norName = file.name.replace(/\.gz$/i, '');
-      const lbl = $('label-nor');
-      lbl.textContent = `${state.norName} (${formatSize(state.norBytes.length)})`;
-      lbl.className = 'file-status ok';
       tryMount();
     } catch (err) {
       showToast(err.message, true);
@@ -137,36 +278,168 @@
 
   $('input-nand').addEventListener('change', async (e) => {
     const file = e.target.files[0];
+    e.target.value = '';
     if (!file) return;
     try {
       state.nandBytes = await readFileBytesMaybeGzip(file);
       state.nandName = file.name.replace(/\.gz$/i, '');
-      const lbl = $('label-nand');
-      lbl.textContent = `${state.nandName} (${formatSize(state.nandBytes.length)})`;
-      lbl.className = 'file-status ok';
       tryMount();
     } catch (err) {
       showToast(err.message, true);
     }
   });
 
-  function renderFsStats() {
+  $('input-nand0').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      state.nand0Bytes = await readFileBytesMaybeGzip(file);
+      state.nand0Name = file.name.replace(/\.gz$/i, '');
+      updateSlotCards();
+      if (state.fs) {
+        state.fs.nand0 = new Uint8Array(state.nand0Bytes);
+        renderFirmwareBar();
+      }
+      showToast(`已加载引导块 ${state.nand0Name}`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  $('btn-unmount').addEventListener('click', () => {
+    if (state.fs && state.fs.dirty && !confirm('当前镜像有尚未导出的修改，确定更换固件吗？')) return;
+    state.norBytes = null;
+    state.norName = '';
+    state.nandBytes = null;
+    state.nandName = '';
+    state.nand0Bytes = null;
+    state.nand0Name = '';
+    state.sourceArchiveName = '';
+    state.sourceArchiveType = null;
+    state.extraArchiveEntries = [];
+    state.fs = null;
+    state.checkedIds.clear();
+    state.selectedEntry = null;
+    state.selectedBytes = null;
+    $('fs-loaded').classList.add('hidden');
+    $('fs-empty').classList.remove('hidden');
+    updateSlotCards();
+  });
+
+  // ==================== Firmware Bar & Multi-Export ====================
+  function renderFirmwareBar() {
     if (!state.fs) return;
     const s = state.fs.getStats();
-    const items = [
-      ['机型签名', s.signature],
-      ['NOR 扇区 / 超级块', `${s.sectorSize / 1024}KB · Bank ${s.sbBank} +0x${s.sbBankOff.toString(16)}`],
-      ['用户区起始块', `0x${s.userStart.toString(16).toUpperCase()}`],
-      ['活跃 Inode', `${s.activeInodes}（${s.dirCount} 目录 / ${s.fileCount} 文件）`],
-      ['用户区可用空间', `${formatSize(s.userFreeBytes)}（${s.userFreeBlocks} / ${s.userTotalBlocks} 块）`],
-      ['修改状态', s.dirty ? '已修改（待导出）' : '只读同步', s.dirty ? 'dirty' : ''],
+    $('fw-sig').textContent = s.signature;
+    $('fw-format-badge').textContent = `${s.norFormat.toUpperCase()} · ${s.nandLayout.toUpperCase()}`;
+    const dirtyEl = $('fw-dirty-badge');
+    dirtyEl.textContent = s.dirty ? '有未导出修改' : '已同步';
+    dirtyEl.className = s.dirty ? 'pill pill-dirty' : 'pill pill-clean';
+
+    $('fw-submeta').textContent =
+      `NOR ${s.norSize / 1024}KB (${s.sectorSize / 1024}KB扇区) · ` +
+      `可用 ${formatSize(s.userFreeBytes)} (${s.userFreeBlocks}/${s.userTotalBlocks}块) · ` +
+      `Inode ${s.activeInodes} (${s.dirCount}目录/${s.fileCount}文件)`;
+  }
+
+  function getSelectedExportNorFormat() {
+    const val = $('export-nor-format').value;
+    return val === 'auto' ? state.fs.norFormat : val;
+  }
+
+  function getExportedNorAndNand() {
+    const norFmt = getSelectedExportNorFormat();
+    const norOut = state.fs.exportNor(norFmt);
+    const nandOut = state.fs.exportNand(state.fs.nandLayout);
+    const norFileName = state.norName || 'modified.nor';
+    const nandFileName = state.nandName || 'modified.nand';
+    return { norOut, nandOut, norFileName, nandFileName, norFmt };
+  }
+
+  $('btn-export-nor').addEventListener('click', () => {
+    if (!state.fs) return;
+    const { norOut, norFileName, norFmt } = getExportedNorAndNand();
+    downloadBlob(norOut, norFileName);
+    showToast(`已导出 ${norFileName}（${norFmt}）`);
+  });
+
+  $('btn-export-nand').addEventListener('click', () => {
+    if (!state.fs) return;
+    const { nandOut, nandFileName } = getExportedNorAndNand();
+    downloadBlob(nandOut, nandFileName);
+    showToast(`已导出 ${nandFileName}`);
+  });
+
+  $('btn-export-both').addEventListener('click', () => {
+    if (!state.fs) return;
+    const { norOut, nandOut, norFileName, nandFileName, norFmt } = getExportedNorAndNand();
+    const list = [
+      { name: norFileName, bytes: norOut },
+      { name: nandFileName, bytes: nandOut },
     ];
-    $('fs-stats').innerHTML = items
-      .map(
-        ([k, v, cls]) =>
-          `<div class="stat-item"><div class="stat-label">${k}</div><div class="stat-val ${cls || ''}">${v}</div></div>`
-      )
-      .join('');
+    if (state.nand0Bytes && state.fs.nandLayout !== 'full_chip') {
+      list.push({ name: state.nand0Name || norFileName.replace(/\.nor$/i, '.nand0'), bytes: state.fs.getNand0OrSynthesize() });
+    }
+    downloadMultiple(list);
+    showToast(`已触发批量导出 ${list.length} 个固件文件（NOR: ${norFmt}）`);
+  });
+
+  $('btn-export-zip').addEventListener('click', async () => {
+    if (!state.fs) return;
+    try {
+      const { norOut, nandOut, norFileName, nandFileName } = getExportedNorAndNand();
+      const entries = [];
+      const isLava = state.sourceArchiveType === 'lavadevice';
+
+      entries.push({
+        name: state.archiveNorEntryPath || norFileName,
+        bytes: norOut,
+      });
+      entries.push({
+        name: state.archiveNandEntryPath || nandFileName,
+        bytes: nandOut,
+      });
+      if (state.fs.nandLayout !== 'full_chip') {
+        const nand0Out = state.fs.getNand0OrSynthesize();
+        if (nand0Out && (state.nand0Bytes || state.archiveNand0EntryPath)) {
+          entries.push({
+            name: state.archiveNand0EntryPath || state.nand0Name || norFileName.replace(/\.nor$/i, '.nand0'),
+            bytes: nand0Out,
+          });
+        }
+      }
+      for (const extra of state.extraArchiveEntries) {
+        entries.push({ name: extra.name, bytes: extra.bytes });
+      }
+
+      showToast('正在打包固件压缩包...');
+      const zipBytes = await WqxArchive.createZip(entries, { compress: false });
+      const base = (state.sourceArchiveName || norFileName).replace(/\.(zip|lavadevice|nor)$/i, '');
+      const ext = isLava ? '.lavadevice' : '.zip';
+      downloadBlob(zipBytes, `${base}_modified${ext}`, 'application/zip');
+      showToast(`已导出固件包 ${base}_modified${ext}（含 ${entries.length} 个文件）`);
+    } catch (err) {
+      showToast(`打包失败：${err.message}`, true);
+    }
+  });
+
+  // ==================== File Browser, Sorting & CRUD ====================
+  function getCurrentDir() {
+    return state.dirStack[state.dirStack.length - 1];
+  }
+
+  function getDisplayedEntries() {
+    const cur = getCurrentDir();
+    let entries = state.fs.listDirectory(cur.id, {
+      sortBy: state.sortMode,
+      dirsFirst: state.dirsFirst,
+    });
+    const q = state.searchQuery.trim().toLowerCase();
+    if (q) {
+      entries = entries.filter((e) => e.name.toLowerCase().includes(q));
+    }
+    return entries;
   }
 
   function renderBreadcrumb() {
@@ -178,6 +451,7 @@
       btn.textContent = node.name;
       btn.addEventListener('click', () => {
         state.dirStack = state.dirStack.slice(0, idx + 1);
+        state.checkedIds.clear();
         state.selectedEntry = null;
         state.selectedBytes = null;
         renderDirectory();
@@ -186,56 +460,100 @@
       el.appendChild(btn);
       if (idx < state.dirStack.length - 1) {
         const sep = document.createElement('span');
+        sep.className = 'crumb-sep';
         sep.textContent = '/';
-        sep.style.color = 'var(--muted)';
         el.appendChild(sep);
       }
     });
   }
 
+  function updateBatchBar(entries) {
+    const bar = $('batch-bar');
+    const validIds = new Set(entries.map((e) => e.inodeId));
+    for (const id of Array.from(state.checkedIds)) {
+      if (!validIds.has(id)) state.checkedIds.delete(id);
+    }
+    const count = state.checkedIds.size;
+    bar.classList.toggle('hidden', count === 0);
+    $('batch-count').textContent = `已选择 ${count} 项`;
+    const allChk = $('chk-select-all');
+    allChk.checked = entries.length > 0 && count === entries.length;
+    allChk.indeterminate = count > 0 && count < entries.length;
+  }
+
   function renderDirectory() {
     if (!state.fs) return;
     renderBreadcrumb();
-    const cur = state.dirStack[state.dirStack.length - 1];
-    const entries = state.fs.listDirectory(cur.id);
+    const cur = getCurrentDir();
+    const curIno = state.fs.inodes.get(cur.id);
+    const isSystemDir = curIno && curIno.ptrs[0] !== 0xffff && curIno.ptrs[0] < state.fs.userStart;
+    $('btn-write-order').disabled = Boolean(isSystemDir);
+
+    const entries = getDisplayedEntries();
+    updateBatchBar(entries);
+    $('dir-summary').textContent = `共 ${entries.length} 项${isSystemDir ? '（系统区只读目录）' : ''}`;
+
     const tbody = $('file-tbody');
     tbody.innerHTML = '';
 
     if (entries.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:24px;">当前目录为空</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:28px;">当前目录为空</td></tr>';
       return;
     }
 
-    for (const item of entries) {
+    const canReorderRows = state.sortMode === 'raw' && !state.searchQuery.trim() && !isSystemDir;
+
+    entries.forEach((item, idx) => {
       const tr = document.createElement('tr');
       if (state.selectedEntry && state.selectedEntry.inodeId === item.inodeId) {
         tr.classList.add('selected');
       }
+
       const badge = item.isDir
-        ? '<span class="badge dir">DIR</span>'
+        ? '<span class="badge badge-dir">DIR</span>'
         : item.isSystem
-        ? '<span class="badge sys">SYS</span>'
-        : '<span class="badge file">FILE</span>';
+        ? '<span class="badge badge-sys">SYS</span>'
+        : '<span class="badge badge-file">FILE</span>';
+
+      const iconSvg = item.isDir
+        ? '<svg class="entry-icon entry-icon--dir" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>'
+        : '<svg class="entry-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
+
+      const moveBtns = canReorderRows
+        ? `<button class="icon-btn act-up" title="上移" ${idx === 0 ? 'disabled' : ''}>↑</button><button class="icon-btn act-down" title="下移" ${idx === entries.length - 1 ? 'disabled' : ''}>↓</button>`
+        : '';
 
       tr.innerHTML = `
-        <td><span class="entry-name">${item.isDir ? '📁' : '📄'} ${escapeHtml(item.name)}</span></td>
-        <td>${badge}</td>
-        <td class="num">${item.isDir ? '-' : formatSize(item.size)}</td>
-        <td class="num">${item.blocks}</td>
-        <td class="num">#${item.inodeId}</td>
-        <td>
+        <td class="col-chk"><input type="checkbox" class="row-chk" ${state.checkedIds.has(item.inodeId) ? 'checked' : ''} aria-label="选择 ${escapeHtml(item.name)}" /></td>
+        <td class="col-ord num">${item.slotIndex}</td>
+        <td><button type="button" class="entry-btn">${iconSvg}<span>${escapeHtml(item.name)}</span></button></td>
+        <td class="col-type">${badge}</td>
+        <td class="col-size num">${item.isDir ? '—' : formatSize(item.size)}</td>
+        <td class="col-ino num">#${item.inodeId}</td>
+        <td class="col-act">
           <div class="row-actions">
-            ${!item.isDir ? '<button class="btn secondary small act-exp">导出</button>' : ''}
-            ${!item.isSystem ? '<button class="btn danger small act-del">删除</button>' : ''}
+            ${moveBtns}
+            ${!item.isSystem && !isSystemDir ? '<button type="button" class="btn btn-ghost btn-xs act-ren">重命名</button>' : ''}
+            ${!item.isDir ? '<button type="button" class="btn btn-ghost btn-xs act-exp">导出</button>' : ''}
+            ${!item.isSystem && !isSystemDir ? '<button type="button" class="btn btn-danger btn-xs act-del">删除</button>' : ''}
           </div>
         </td>
       `;
 
-      tr.querySelector('.entry-name').addEventListener('click', () => {
+      tr.querySelector('.row-chk').addEventListener('change', (ev) => {
+        if (ev.target.checked) state.checkedIds.add(item.inodeId);
+        else state.checkedIds.delete(item.inodeId);
+        updateBatchBar(entries);
+      });
+
+      tr.querySelector('.entry-btn').addEventListener('click', () => {
         if (item.isDir) {
           state.dirStack.push({ id: item.inodeId, name: item.name });
+          state.checkedIds.clear();
           state.selectedEntry = null;
           state.selectedBytes = null;
+          state.searchQuery = '';
+          $('fs-search').value = '';
           renderDirectory();
           renderInspector();
         } else {
@@ -243,10 +561,38 @@
         }
       });
 
+      const upBtn = tr.querySelector('.act-up');
+      if (upBtn) {
+        upBtn.addEventListener('click', () => moveEntryInDir(cur.id, entries, idx, idx - 1));
+      }
+      const downBtn = tr.querySelector('.act-down');
+      if (downBtn) {
+        downBtn.addEventListener('click', () => moveEntryInDir(cur.id, entries, idx, idx + 1));
+      }
+
+      const renBtn = tr.querySelector('.act-ren');
+      if (renBtn) {
+        renBtn.addEventListener('click', () => {
+          const nextName = prompt('输入新名称（GBK 编码不超过 14 字节）：', item.name);
+          if (!nextName || nextName.trim() === item.name) return;
+          try {
+            state.fs.renameEntry(cur.id, item.inodeId, nextName.trim());
+            if (state.selectedEntry && state.selectedEntry.inodeId === item.inodeId) {
+              state.selectedEntry = { ...state.selectedEntry, name: nextName.trim() };
+            }
+            renderFirmwareBar();
+            renderDirectory();
+            renderInspector();
+            showToast(`已重命名为 ${nextName.trim()}`);
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+      }
+
       const expBtn = tr.querySelector('.act-exp');
       if (expBtn) {
-        expBtn.addEventListener('click', (ev) => {
-          ev.stopPropagation();
+        expBtn.addEventListener('click', () => {
           const data = state.fs.readFile(item.inodeId);
           downloadBlob(data, item.name);
         });
@@ -254,16 +600,28 @@
 
       const delBtn = tr.querySelector('.act-del');
       if (delBtn) {
-        delBtn.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          if (!confirm(`确定删除 "${item.name}" 吗？`)) return;
+        delBtn.addEventListener('click', () => {
+          let recursive = false;
+          if (item.isDir) {
+            const subCount = state.fs.listDirectory(item.inodeId, { sortBy: 'raw' }).length;
+            if (subCount > 0) {
+              if (!confirm(`文件夹 "${item.name}" 包含 ${subCount} 项，确定递归删除其全部内容吗？`)) return;
+              recursive = true;
+            } else if (!confirm(`确定删除空文件夹 "${item.name}" 吗？`)) {
+              return;
+            }
+          } else if (!confirm(`确定删除文件 "${item.name}" 吗？`)) {
+            return;
+          }
+
           try {
-            state.fs.deleteEntry(cur.id, item.inodeId);
+            state.fs.deleteEntry(cur.id, item.inodeId, { recursive });
+            state.checkedIds.delete(item.inodeId);
             if (state.selectedEntry && state.selectedEntry.inodeId === item.inodeId) {
               state.selectedEntry = null;
               state.selectedBytes = null;
             }
-            renderFsStats();
+            renderFirmwareBar();
             renderDirectory();
             renderInspector();
             showToast(`已删除：${item.name}`);
@@ -274,9 +632,249 @@
       }
 
       tbody.appendChild(tr);
+    });
+  }
+
+  function moveEntryInDir(dirId, entries, fromIdx, toIdx) {
+    if (toIdx < 0 || toIdx >= entries.length) return;
+    const ids = entries.map((e) => e.inodeId);
+    const tmp = ids[fromIdx];
+    ids[fromIdx] = ids[toIdx];
+    ids[toIdx] = tmp;
+    try {
+      state.fs.sortAndWriteDirectory(dirId, { mode: 'custom', orderedInodeIds: ids });
+      renderFirmwareBar();
+      renderDirectory();
+      showToast('已更新目录磁盘顺序');
+    } catch (err) {
+      showToast(err.message, true);
     }
   }
 
+  // Sort mode controls
+  document.querySelectorAll('.order-bar .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.order-bar .seg-btn').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      state.sortMode = btn.dataset.sort;
+      renderDirectory();
+    });
+  });
+
+  $('chk-dirs-first').addEventListener('change', (e) => {
+    state.dirsFirst = e.target.checked;
+    renderDirectory();
+  });
+
+  $('fs-search').addEventListener('input', (e) => {
+    state.searchQuery = e.target.value;
+    renderDirectory();
+  });
+
+  $('btn-write-order').addEventListener('click', () => {
+    if (!state.fs) return;
+    const cur = getCurrentDir();
+    try {
+      let count;
+      if (state.sortMode === 'raw') {
+        const rawIds = state.fs.listDirectory(cur.id, { sortBy: 'raw' }).map((e) => e.inodeId);
+        count = state.fs.sortAndWriteDirectory(cur.id, { mode: 'custom', orderedInodeIds: rawIds });
+        showToast(`已按原始顺序紧缩并写回目录（${count} 项）`);
+      } else {
+        count = state.fs.sortAndWriteDirectory(cur.id, { mode: state.sortMode, dirsFirst: state.dirsFirst });
+        // 写回后切回原始顺序即可直观看到磁盘新顺序
+        state.sortMode = 'raw';
+        document.querySelectorAll('.order-bar .seg-btn').forEach((b) => {
+          b.classList.toggle('active', b.dataset.sort === 'raw');
+        });
+        showToast(`已按文件名排序写入目录块（${count} 项），当前已切换为磁盘原始顺序`);
+      }
+      renderFirmwareBar();
+      renderDirectory();
+    } catch (err) {
+      showToast(`写入排序失败：${err.message}`, true);
+    }
+  });
+
+  // Select all & Batch actions
+  $('chk-select-all').addEventListener('change', (e) => {
+    const entries = getDisplayedEntries();
+    if (e.target.checked) {
+      entries.forEach((item) => state.checkedIds.add(item.inodeId));
+    } else {
+      state.checkedIds.clear();
+    }
+    renderDirectory();
+  });
+
+  $('btn-batch-clear').addEventListener('click', () => {
+    state.checkedIds.clear();
+    renderDirectory();
+  });
+
+  function collectFilesForExport(dirInoId, prefix, entryList, outFiles) {
+    for (const item of entryList) {
+      const relPath = prefix ? `${prefix}/${item.name}` : item.name;
+      if (item.isDir) {
+        const children = state.fs.listDirectory(item.inodeId, { sortBy: 'raw' });
+        collectFilesForExport(item.inodeId, relPath, children, outFiles);
+      } else {
+        outFiles.push({ name: relPath, flatName: item.name, bytes: state.fs.readFile(item.inodeId) });
+      }
+    }
+  }
+
+  $('btn-batch-export-multi').addEventListener('click', () => {
+    if (!state.fs || state.checkedIds.size === 0) return;
+    const entries = getDisplayedEntries().filter((e) => state.checkedIds.has(e.inodeId));
+    const files = [];
+    collectFilesForExport(getCurrentDir().id, '', entries, files);
+    if (files.length === 0) {
+      showToast('所选项中没有可导出的文件', true);
+      return;
+    }
+    downloadMultiple(files.map((f) => ({ name: f.flatName, bytes: f.bytes })));
+    showToast(`已触发导出 ${files.length} 个文件`);
+  });
+
+  $('btn-batch-export-zip').addEventListener('click', async () => {
+    if (!state.fs || state.checkedIds.size === 0) return;
+    const entries = getDisplayedEntries().filter((e) => state.checkedIds.has(e.inodeId));
+    const files = [];
+    collectFilesForExport(getCurrentDir().id, '', entries, files);
+    if (files.length === 0) {
+      showToast('所选项中没有可打包的文件', true);
+      return;
+    }
+    try {
+      const zipBytes = await WqxArchive.createZip(
+        files.map((f) => ({ name: f.name, bytes: f.bytes })),
+        { compress: true }
+      );
+      const curName = getCurrentDir().name === '/' ? 'wqx_files' : getCurrentDir().name;
+      downloadBlob(zipBytes, `${curName}_export.zip`, 'application/zip');
+      showToast(`已打包导出 ${files.length} 个文件`);
+    } catch (err) {
+      showToast(`打包失败：${err.message}`, true);
+    }
+  });
+
+  $('btn-batch-delete').addEventListener('click', () => {
+    if (!state.fs || state.checkedIds.size === 0) return;
+    const cur = getCurrentDir();
+    const targets = getDisplayedEntries().filter((e) => state.checkedIds.has(e.inodeId) && !e.isSystem);
+    if (targets.length === 0) {
+      showToast('所选项均为系统保护文件，无法删除', true);
+      return;
+    }
+    if (!confirm(`确定删除选中的 ${targets.length} 项（非空文件夹将递归删除）吗？`)) return;
+    let deleted = 0;
+    for (const item of targets) {
+      try {
+        state.fs.deleteEntry(cur.id, item.inodeId, { recursive: true });
+        state.checkedIds.delete(item.inodeId);
+        if (state.selectedEntry && state.selectedEntry.inodeId === item.inodeId) {
+          state.selectedEntry = null;
+          state.selectedBytes = null;
+        }
+        deleted++;
+      } catch (err) {
+        showToast(`删除 ${item.name} 失败：${err.message}`, true);
+      }
+    }
+    if (deleted > 0) {
+      renderFirmwareBar();
+      renderDirectory();
+      renderInspector();
+      showToast(`已批量删除 ${deleted} 项`);
+    }
+  });
+
+  // Import files into current directory (picker + drag-and-drop)
+  async function importFilesToCurrentDir(fileList) {
+    if (!state.fs) return;
+    const files = Array.from(fileList || []);
+    if (files.length === 0) return;
+    const cur = getCurrentDir();
+    let ok = 0;
+    for (const file of files) {
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        state.fs.importFile(cur.id, file.name, bytes);
+        ok++;
+      } catch (err) {
+        showToast(`导入 ${file.name} 失败：${err.message}`, true);
+      }
+    }
+    if (ok > 0) {
+      renderFirmwareBar();
+      renderDirectory();
+      showToast(`已导入 ${ok} 个文件到 ${cur.name}`);
+    }
+  }
+
+  $('input-import-file').addEventListener('change', (e) => {
+    importFilesToCurrentDir(e.target.files);
+    e.target.value = '';
+  });
+
+  const tableDrop = $('file-table-drop');
+  ['dragenter', 'dragover'].forEach((ev) => {
+    tableDrop.addEventListener(ev, (e) => {
+      e.preventDefault();
+      tableDrop.classList.add('is-dragging');
+    });
+  });
+  ['dragleave', 'drop'].forEach((ev) => {
+    tableDrop.addEventListener(ev, (e) => {
+      e.preventDefault();
+      tableDrop.classList.remove('is-dragging');
+    });
+  });
+  tableDrop.addEventListener('drop', (e) => {
+    if (e.dataTransfer && e.dataTransfer.files) {
+      importFilesToCurrentDir(e.dataTransfer.files);
+    }
+  });
+
+  // Create new text file & new directory
+  $('btn-new-file').addEventListener('click', () => {
+    if (!state.fs) return;
+    const name = prompt('请输入新文件名（GBK 编码不超过 14 字节，如 note.txt）：');
+    if (!name || !name.trim()) return;
+    const cur = getCurrentDir();
+    try {
+      const id = state.fs.importFile(cur.id, name.trim(), new Uint8Array(0));
+      renderFirmwareBar();
+      renderDirectory();
+      const created = state.fs.listDirectory(cur.id, { sortBy: 'raw' }).find((e) => e.inodeId === id);
+      if (created) {
+        state.inspectorView = 'edit';
+        document.querySelectorAll('.mini-tab').forEach((b) => b.classList.toggle('active', b.dataset.view === 'edit'));
+        selectFile(created);
+      }
+      showToast(`已创建文件：${name.trim()}`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  $('btn-mkdir').addEventListener('click', () => {
+    if (!state.fs) return;
+    const name = prompt('请输入新文件夹名称（GBK 编码不超过 14 字节）：');
+    if (!name || !name.trim()) return;
+    const cur = getCurrentDir();
+    try {
+      state.fs.createDirectory(cur.id, name.trim());
+      renderFirmwareBar();
+      renderDirectory();
+      showToast(`已新建目录：${name.trim()}`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  // ==================== Inspector & In-place Editor ====================
   function selectFile(item) {
     state.selectedEntry = item;
     try {
@@ -293,23 +891,52 @@
     const title = $('inspector-title');
     const meta = $('inspector-meta');
     const body = $('inspector-body');
+    const editorWrap = $('inspector-editor-wrap');
+    const textarea = $('inspector-textarea');
     const expBtn = $('btn-export-selected');
+    const replaceInput = $('input-replace-file');
+    const replaceLbl = $('lbl-replace-file');
 
     if (!state.selectedEntry || !state.selectedBytes) {
-      title.textContent = '文件预览';
-      meta.textContent = '点击左侧文件查看内容与十六进制数据';
+      title.textContent = '未选择文件';
+      meta.textContent = '点击左侧文件查看 Hex / GBK 内容或直接编辑';
       body.textContent = '';
+      body.classList.remove('hidden');
+      editorWrap.classList.add('hidden');
       expBtn.disabled = true;
+      replaceInput.disabled = true;
+      replaceLbl.classList.add('disabled');
       return;
     }
+
     const e = state.selectedEntry;
+    const canEdit = !e.isSystem;
     title.textContent = e.name;
-    meta.textContent = `Inode #${e.inodeId} · ${e.size.toLocaleString()} B · ${e.blocks} 块 · mode 0x${e.mode.toString(16).toUpperCase()}`;
+    meta.textContent = `Inode #${e.inodeId} · ${state.selectedBytes.length.toLocaleString()} B · ${e.blocks} 块 · mode 0x${e.mode.toString(16).toUpperCase()}${e.isSystem ? ' · 系统只读' : ''}`;
     expBtn.disabled = false;
-    if (state.inspectorView === 'hex') {
-      body.textContent = formatHexDump(state.selectedBytes);
+    replaceInput.disabled = !canEdit;
+    replaceLbl.classList.toggle('disabled', !canEdit);
+
+    if (state.inspectorView === 'edit') {
+      body.classList.add('hidden');
+      editorWrap.classList.remove('hidden');
+      const text = WqxGbk.decodeGbk(state.selectedBytes);
+      textarea.value = text;
+      textarea.readOnly = !canEdit;
+      $('btn-save-edit').disabled = !canEdit;
+      $('editor-byte-count').textContent = canEdit
+        ? `${state.selectedBytes.length.toLocaleString()} 字节 (GBK)`
+        : '系统区文件仅只读，不可编辑保存';
     } else {
-      body.textContent = WqxGbk.decodeGbk(state.selectedBytes.subarray(0, Math.min(state.selectedBytes.length, 65536)));
+      body.classList.remove('hidden');
+      editorWrap.classList.add('hidden');
+      if (state.inspectorView === 'hex') {
+        body.textContent = formatHexDump(state.selectedBytes);
+      } else {
+        body.textContent = WqxGbk.decodeGbk(
+          state.selectedBytes.subarray(0, Math.min(state.selectedBytes.length, 65536))
+        );
+      }
     }
   }
 
@@ -322,60 +949,60 @@
     });
   });
 
+  $('inspector-textarea').addEventListener('input', (e) => {
+    if (!state.selectedEntry || state.selectedEntry.isSystem) return;
+    const encoded = WqxGbk.encodeGbk(e.target.value);
+    $('editor-byte-count').textContent = `${encoded.length.toLocaleString()} 字节 (GBK · 未保存)`;
+  });
+
+  $('btn-save-edit').addEventListener('click', () => {
+    if (!state.fs || !state.selectedEntry || state.selectedEntry.isSystem) return;
+    try {
+      const encoded = WqxGbk.encodeGbk($('inspector-textarea').value);
+      state.fs.updateFileContent(state.selectedEntry.inodeId, encoded);
+      state.selectedBytes = state.fs.readFile(state.selectedEntry.inodeId);
+      const updatedIno = state.fs.inodes.get(state.selectedEntry.inodeId);
+      state.selectedEntry = {
+        ...state.selectedEntry,
+        size: state.fs.getInodeSize(updatedIno),
+        blocks: state.fs.getInodeBlockCount(updatedIno),
+      };
+      renderFirmwareBar();
+      renderDirectory();
+      renderInspector();
+      showToast(`已保存 ${state.selectedEntry.name}（${encoded.length.toLocaleString()} B）`);
+    } catch (err) {
+      showToast(`保存失败：${err.message}`, true);
+    }
+  });
+
+  $('input-replace-file').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file || !state.fs || !state.selectedEntry || state.selectedEntry.isSystem) return;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      state.fs.updateFileContent(state.selectedEntry.inodeId, bytes);
+      state.selectedBytes = state.fs.readFile(state.selectedEntry.inodeId);
+      const updatedIno = state.fs.inodes.get(state.selectedEntry.inodeId);
+      state.selectedEntry = {
+        ...state.selectedEntry,
+        size: state.fs.getInodeSize(updatedIno),
+        blocks: state.fs.getInodeBlockCount(updatedIno),
+      };
+      renderFirmwareBar();
+      renderDirectory();
+      renderInspector();
+      showToast(`已替换 ${state.selectedEntry.name} 内容（${formatSize(bytes.length)}）`);
+    } catch (err) {
+      showToast(`替换失败：${err.message}`, true);
+    }
+  });
+
   $('btn-export-selected').addEventListener('click', () => {
     if (state.selectedEntry && state.selectedBytes) {
       downloadBlob(state.selectedBytes, state.selectedEntry.name);
     }
-  });
-
-  $('input-import-file').addEventListener('change', async (e) => {
-    if (!state.fs) return;
-    const files = Array.from(e.target.files);
-    e.target.value = '';
-    if (files.length === 0) return;
-    const cur = state.dirStack[state.dirStack.length - 1];
-    let ok = 0;
-    for (const file of files) {
-      try {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        state.fs.importFile(cur.id, file.name, bytes);
-        ok++;
-      } catch (err) {
-        showToast(`导入 ${file.name} 失败：${err.message}`, true);
-      }
-    }
-    if (ok > 0) {
-      renderFsStats();
-      renderDirectory();
-      showToast(`成功导入 ${ok} 个文件到 ${cur.name}`);
-    }
-  });
-
-  $('btn-mkdir').addEventListener('click', () => {
-    if (!state.fs) return;
-    const name = prompt('请输入新文件夹名称（GBK 编码不超过 14 字节）：');
-    if (!name || !name.trim()) return;
-    const cur = state.dirStack[state.dirStack.length - 1];
-    try {
-      state.fs.createDirectory(cur.id, name.trim());
-      renderFsStats();
-      renderDirectory();
-      showToast(`已新建目录：${name.trim()}`);
-    } catch (err) {
-      showToast(err.message, true);
-    }
-  });
-
-  $('btn-export-nor').addEventListener('click', () => {
-    if (!state.fs) return;
-    downloadBlob(state.fs.nor, state.norName || 'modified.nor');
-    showToast('已导出修改后的 .nor 镜像');
-  });
-
-  $('btn-export-nand').addEventListener('click', () => {
-    if (!state.fs) return;
-    downloadBlob(state.fs.nand, state.nandName || 'modified.nand');
-    showToast('已导出修改后的 .nand 镜像');
   });
 
   $('btn-load-ccg').addEventListener('click', () => {
@@ -387,16 +1014,16 @@
     }
     const bytes = state.fs.readFile(ccgIno.id);
     loadCcgBytes(bytes, `${state.fs.signature} /sysdir/CCG.BIN`);
-    document.querySelector('.tab[data-tab="font"]').click();
+    document.querySelector('.nav-tab[data-tab="font"]').click();
   });
 
-  // ==================== TAB 2: CCG Font & Icons ====================
+  // ==================== TAB 2: CCG Font Utility ====================
   function loadCcgBytes(bytes, labelText) {
     try {
       state.ccgFont = new WqxCcg.WqxCcgFont(bytes);
       const lbl = $('label-ccg');
       lbl.textContent = `${labelText} (${bytes.length.toLocaleString()} B)`;
-      lbl.className = 'file-status ok';
+      lbl.className = 'util-status ok';
       $('font-empty').classList.add('hidden');
       $('font-loaded').classList.remove('hidden');
       ['btn-exp-gbk16', 'btn-exp-gbk12', 'btn-exp-asc16', 'btn-exp-asc12', 'btn-exp-icons-h', 'btn-exp-icons-png'].forEach(
@@ -405,7 +1032,7 @@
       renderTextPreview();
       renderIconGrid();
       inspectIcon(0);
-      showToast('CCG.BIN 字库加载成功');
+      showToast('CCG.BIN 字库已加载');
     } catch (err) {
       showToast(`CCG.BIN 解析失败：${err.message}`, true);
     }
@@ -413,6 +1040,7 @@
 
   $('input-ccg').addEventListener('change', async (e) => {
     const file = e.target.files[0];
+    e.target.value = '';
     if (!file) return;
     const bytes = new Uint8Array(await file.arrayBuffer());
     loadCcgBytes(bytes, file.name);
@@ -424,8 +1052,8 @@
     const size = parseInt($('preview-size').value, 10);
     const scale = parseInt($('preview-scale').value, 10);
     const theme = $('preview-theme').value;
-    const bg = theme === 'lcd' ? '#9bbc0f' : '#0f141b';
-    const fg = theme === 'lcd' ? '#0f380f' : '#e6edf3';
+    const bg = theme === 'lcd' ? '#a6bd74' : '#171614';
+    const fg = theme === 'lcd' ? '#1c2b17' : '#f6f5f0';
 
     const glyphs = [];
     let totalW = 0;
@@ -477,9 +1105,9 @@
       cv.width = 32;
       cv.height = 32;
       const ctx = cv.getContext('2d');
-      ctx.fillStyle = '#0f141b';
+      ctx.fillStyle = '#f6f5f0';
       ctx.fillRect(0, 0, 32, 32);
-      ctx.fillStyle = '#6ee7b7';
+      ctx.fillStyle = '#186446';
       for (let y = 0; y < 16; y++) {
         for (let x = 0; x < 16; x++) {
           if (WqxCcg.WqxCcgFont.getPixel(g, x, y)) {
@@ -502,11 +1130,11 @@
     const g = state.ccgFont.getIcon16x16(idx);
     const cv = $('icon-zoom-canvas');
     const ctx = cv.getContext('2d');
-    ctx.fillStyle = '#0f141b';
+    ctx.fillStyle = '#f6f5f0';
     ctx.fillRect(0, 0, 160, 160);
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
-        ctx.fillStyle = WqxCcg.WqxCcgFont.getPixel(g, x, y) ? '#34d399' : '#1b2430';
+        ctx.fillStyle = WqxCcg.WqxCcgFont.getPixel(g, x, y) ? '#186446' : '#e7e5dc';
         ctx.fillRect(x * 10 + 1, y * 10 + 1, 8, 8);
       }
     }
@@ -531,13 +1159,13 @@
   $('btn-exp-gbk16').addEventListener('click', () => {
     const res = state.ccgFont.exportLinearGbkFont(16);
     downloadBlob(res.bytes, 'WQX_GBK_16x16.bin');
-    showToast(`已导出 GBK 16×16 字库（含 ${res.populated} 字与 570 图标）`);
+    showToast(`已导出 GBK 16×16 字库（${res.populated} 字）`);
   });
 
   $('btn-exp-gbk12').addEventListener('click', () => {
     const res = state.ccgFont.exportLinearGbkFont(12);
     downloadBlob(res.bytes, 'WQX_GBK_12x12.bin');
-    showToast(`已导出 GBK 12×12 紧凑字库（含 ${res.populated} 字）`);
+    showToast(`已导出 GBK 12×12 字库（${res.populated} 字）`);
   });
 
   $('btn-exp-asc16').addEventListener('click', () => {
@@ -560,9 +1188,9 @@
     cv.width = cols * cell;
     cv.height = rows * cell;
     const ctx = cv.getContext('2d');
-    ctx.fillStyle = '#0f141b';
+    ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, cv.width, cv.height);
-    ctx.fillStyle = '#e6edf3';
+    ctx.fillStyle = '#171614';
     for (let i = 0; i < 570; i++) {
       const g = state.ccgFont.getIcon16x16(i);
       const ox = (i % cols) * cell + 2;
@@ -587,6 +1215,7 @@
   // ==================== TAB 3: NAND <-> DAT Converter ====================
   $('input-conv-nand').addEventListener('change', async (e) => {
     const file = e.target.files[0];
+    e.target.value = '';
     if (!file) return;
     try {
       const bytes = await readFileBytesMaybeGzip(file);
@@ -598,7 +1227,7 @@
         ? [
             `文件：${file.name} (${bytes.length.toLocaleString()} B)`,
             `格式：${info.format === 'raw' ? '模拟器裸镜像 (16896×N)' : 'WqxFixer 备份 (16896×N+2)'}`,
-            `总块数：${info.blockCount} 块 -> 输出 DAT 大小：${info.outputSize.toLocaleString()} B`,
+            `总块数：${info.blockCount} 块 -> 输出 DAT：${info.outputSize.toLocaleString()} B`,
             `起始/结束逻辑块：${info.startBlock !== null ? '0x' + info.startBlock.toString(16).toUpperCase() : '未知'} ~ ${info.endBlock !== null ? '0x' + info.endBlock.toString(16).toUpperCase() : '未知'}`,
             `16-bit 块校验通过：${info.validChecksumBlocks} / ${info.checkedBlocks}（空块 ${info.blankBlocks}）`,
           ].join('\n')
@@ -617,6 +1246,7 @@
 
   $('input-conv-dat').addEventListener('change', async (e) => {
     const file = e.target.files[0];
+    e.target.value = '';
     if (!file) return;
     const bytes = new Uint8Array(await file.arrayBuffer());
     const valid = bytes.length > 0 && bytes.length % WqxNand.DATA_BLOCK_SIZE === 0;
@@ -645,8 +1275,4 @@
     downloadBlob(res.nand, `${state.convDatName || 'output'}.nand`);
     showToast(`已生成 ${res.blockCount} 块 .nand 镜像（${format}）`);
   });
-
-  function escapeHtml(str) {
-    return str.replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
-  }
 })();

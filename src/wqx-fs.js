@@ -8,11 +8,11 @@
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
-    module.exports = factory(require('./gbk-codec'), require('./wqx-nand'));
+    module.exports = factory(require('./gbk-codec'), require('./wqx-nand'), require('./wqx-archive'));
   } else {
-    root.WqxFs = factory(root.WqxGbk, root.WqxNand);
+    root.WqxFs = factory(root.WqxGbk, root.WqxNand, root.WqxArchive);
   }
-})(typeof globalThis !== 'undefined' ? globalThis : this, function (WqxGbk, WqxNand) {
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (WqxGbk, WqxNand, WqxArchive) {
   function readU16(buf, off) {
     return buf[off] | (buf[off + 1] << 8);
   }
@@ -23,15 +23,62 @@
   }
 
   class WqxFileSystem {
-    constructor(norBytes, nandBytes) {
+    constructor(norBytes, nandBytes, options = {}) {
       if (!norBytes || !nandBytes) {
         throw new Error('必须同时提供 .nor 与 .nand 镜像数据');
       }
-      // 拷贝为可写副本，不污染原始数组
-      this.nor = new Uint8Array(norBytes);
-      this.nand = new Uint8Array(nandBytes);
+      // 自动识别并归一化模拟器 NOR（PHYSICAL_ORDER / WQX2KUTIL / TC1000_LEE）与 NAND（raw / wqxfixer / full_chip）
+      if (WqxArchive && typeof WqxArchive.detectAndNormalizeNor === 'function') {
+        const normNor = WqxArchive.detectAndNormalizeNor(norBytes);
+        this.nor = normNor.nor;
+        this.norFormat = normNor.norFormat;
+        this.norFormatLabel = normNor.label;
+      } else {
+        this.nor = new Uint8Array(norBytes);
+        this.norFormat = 'physical';
+        this.norFormatLabel = 'PHYSICAL_ORDER';
+      }
+
+      if (WqxArchive && typeof WqxArchive.normalizeNandImage === 'function') {
+        const normNand = WqxArchive.normalizeNandImage(nandBytes);
+        this.nand = normNand.nand;
+        this.nandLayout = normNand.nandLayout;
+        this.nand0 = options.nand0 ? new Uint8Array(options.nand0) : normNand.nand0;
+      } else {
+        this.nand = new Uint8Array(nandBytes);
+        this.nandLayout = 'raw';
+        this.nand0 = options.nand0 ? new Uint8Array(options.nand0) : null;
+      }
+
       this.dirty = false;
       this.mount();
+    }
+
+    exportNor(targetFormat) {
+      const fmt = targetFormat || this.norFormat || 'physical';
+      if (WqxArchive && typeof WqxArchive.encodeNorForFormat === 'function') {
+        return WqxArchive.encodeNorForFormat(this.nor, fmt);
+      }
+      return new Uint8Array(this.nor);
+    }
+
+    exportNand(targetLayout) {
+      const layout = targetLayout || this.nandLayout || 'raw';
+      if (WqxArchive && typeof WqxArchive.encodeNandForLayout === 'function') {
+        const nand0 = this.nand0 || WqxArchive.synthesizeNand0(this.signature);
+        return WqxArchive.encodeNandForLayout(this.nand, layout, nand0);
+      }
+      return new Uint8Array(this.nand);
+    }
+
+    getNand0OrSynthesize() {
+      if (this.nand0 && this.nand0.length === 64 * 528) {
+        return new Uint8Array(this.nand0);
+      }
+      if (WqxArchive && typeof WqxArchive.synthesizeNand0 === 'function') {
+        return WqxArchive.synthesizeNand0(this.signature);
+      }
+      return null;
     }
 
     mount() {
@@ -258,13 +305,16 @@
       return ino.fullBlocks === 0xffff ? out : out.subarray(0, size);
     }
 
-    listDirectory(dirInoId = 0) {
+    listDirectory(dirInoId = 0, options = {}) {
       const ino = this.inodes.get(dirInoId);
       if (!ino || !this.isDirectory(ino)) {
         throw new Error(`Inode ${dirInoId} 不是目录`);
       }
+      const sortBy = options.sortBy || 'raw';
+      const dirsFirst = options.dirsFirst !== false;
       const raw = this.readFile(dirInoId);
       const entries = [];
+      let orderIdx = 0;
       for (let off = 0; off + 16 <= raw.length; off += 16) {
         const eid = readU16(raw, off);
         if (eid === 0x0000 || eid === 0xffff) continue;
@@ -280,10 +330,32 @@
           blocks: target ? this.getInodeBlockCount(target) : 0,
           missing: !target,
           entryOffset: off,
+          slotIndex: off / 16,
+          rawOrder: orderIdx++,
           isSystem: target ? (target.ptrs[0] !== 0xffff && target.ptrs[0] < this.userStart) : false,
         });
       }
-      entries.sort((a, b) => (a.isDir === b.isDir ? a.name.localeCompare(b.name, 'zh-CN') : a.isDir ? -1 : 1));
+      if (sortBy === 'name-asc') {
+        entries.sort((a, b) => {
+          if (dirsFirst && a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+          return a.name.localeCompare(b.name, 'zh-CN');
+        });
+      } else if (sortBy === 'name-desc') {
+        entries.sort((a, b) => {
+          if (dirsFirst && a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+          return b.name.localeCompare(a.name, 'zh-CN');
+        });
+      } else if (sortBy === 'size-desc') {
+        entries.sort((a, b) => {
+          if (dirsFirst && a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+          return b.size - a.size || a.name.localeCompare(b.name, 'zh-CN');
+        });
+      } else if (sortBy === 'size-asc') {
+        entries.sort((a, b) => {
+          if (dirsFirst && a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+          return a.size - b.size || a.name.localeCompare(b.name, 'zh-CN');
+        });
+      }
       return entries;
     }
 
@@ -318,8 +390,12 @@
       return {
         signature: this.signature,
         norSize: this.nor.length,
+        norFormat: this.norFormat,
+        norFormatLabel: this.norFormatLabel,
         nandSize: this.nand.length,
         nandFormat: this.nandFormat,
+        nandLayout: this.nandLayout,
+        hasNand0: Boolean(this.nand0),
         sectorSize: this.sectorSize,
         sbBank: this.sbBank,
         sbBankOff: this.sbBankOff,
@@ -567,8 +643,9 @@
       const [dirBlk] = this._allocUserBlocks(1);
       const blkData = new Uint8Array(WqxNand.DATA_BLOCK_SIZE);
       blkData.fill(0xff);
-      // 槽位 0 写入父目录 Inode 号
+      // 槽位 0 写入父目录 Inode 号与 ".."
       writeU16(blkData, 0, parentInoId);
+      blkData.set(WqxGbk.encodeName14('..'), 2);
       this.writeChipBlock(dirBlk, blkData);
 
       const newId = this._allocNewInodeId();
@@ -589,9 +666,212 @@
     }
 
     /**
-     * 删除指定目录下的文件或空目录
+     * 原地更新已有用户文件内容（CoW 写回，保留原 Inode 号与目录项顺序）
      */
-    deleteEntry(parentInoId, targetInoId) {
+    updateFileContent(targetInoId, newBytes) {
+      const targetIno = this.inodes.get(targetInoId);
+      if (!targetIno) throw new Error(`目标 Inode ${targetInoId} 不存在`);
+      if (this.isDirectory(targetIno)) throw new Error('不能对目录直接写入文件内容');
+      if (targetIno.ptrs[0] !== 0xffff && targetIno.ptrs[0] < this.userStart) {
+        throw new Error('系统区受保护文件禁止修改');
+      }
+
+      const data = newBytes instanceof Uint8Array ? newBytes : new Uint8Array(newBytes);
+      const fullBlocks = Math.floor(data.length / WqxNand.DATA_BLOCK_SIZE);
+      const tailBytes = data.length % WqxNand.DATA_BLOCK_SIZE;
+      const dataBlockCount = Math.max(1, fullBlocks + (tailBytes > 0 ? 1 : 0));
+      const needIndirect = dataBlockCount > 3;
+      if (dataBlockCount > 3 + WqxNand.DATA_BLOCK_SIZE / 2) {
+        throw new Error('文件过大，超出单级间接块寻址范围');
+      }
+
+      const oldDataBlks = this.getInodeDataBlocks(targetIno);
+      const oldIndirectBlk = targetIno.ptrs[3] !== 0xffff ? targetIno.ptrs[3] : null;
+
+      // 先分配新块并写入，确保 CoW 原子性
+      const totalAlloc = dataBlockCount + (needIndirect ? 1 : 0);
+      const allocBlks = this._allocUserBlocks(totalAlloc);
+      const dataBlks = allocBlks.slice(0, dataBlockCount);
+      const indirectBlk = needIndirect ? allocBlks[dataBlockCount] : 0xffff;
+
+      for (let i = 0; i < dataBlockCount; i++) {
+        const start = i * WqxNand.DATA_BLOCK_SIZE;
+        const end = Math.min(data.length, start + WqxNand.DATA_BLOCK_SIZE);
+        const chunk = new Uint8Array(WqxNand.DATA_BLOCK_SIZE);
+        chunk.fill(0xff);
+        if (start < end) chunk.set(data.subarray(start, end), 0);
+        this.writeChipBlock(dataBlks[i], chunk);
+      }
+
+      if (needIndirect) {
+        const indData = new Uint8Array(WqxNand.DATA_BLOCK_SIZE);
+        indData.fill(0xff);
+        for (let i = 3; i < dataBlockCount; i++) {
+          writeU16(indData, (i - 3) * 2, dataBlks[i]);
+        }
+        this.writeChipBlock(indirectBlk, indData);
+      }
+
+      const newPtrs = [
+        dataBlks[0] ?? 0xffff,
+        dataBlks[1] ?? 0xffff,
+        dataBlks[2] ?? 0xffff,
+        indirectBlk,
+        0xffff,
+        0xffff,
+      ];
+      this._cowUpdateInode(targetIno, {
+        fullBlocks: data.length === 0 ? 0 : fullBlocks,
+        tailBytes: data.length === 0 ? 0 : tailBytes,
+        ptrs: newPtrs,
+      });
+
+      // 释放旧块
+      for (const cb of oldDataBlks) {
+        if (cb >= this.userStart) {
+          this.setBlockAllocated(cb, false);
+          WqxNand.erasePhysicalBlock(this.nand, this.chipToPhysBlock(cb));
+        }
+      }
+      if (oldIndirectBlk !== null && oldIndirectBlk >= this.userStart) {
+        this.setBlockAllocated(oldIndirectBlk, false);
+        WqxNand.erasePhysicalBlock(this.nand, this.chipToPhysBlock(oldIndirectBlk));
+      }
+    }
+
+    /**
+     * 重命名用户区文件或目录（原地更新 16 字节目录项）
+     */
+    renameEntry(parentInoId, targetInoId, newName) {
+      const trimmed = (newName || '').trim();
+      if (!trimmed || trimmed === '.' || trimmed === '..' || trimmed.includes('/')) {
+        throw new Error('文件名无效（不能为空、"."、".." 或包含 "/"）');
+      }
+      const parentIno = this.inodes.get(parentInoId);
+      const targetIno = this.inodes.get(targetInoId);
+      if (!parentIno || !this.isDirectory(parentIno)) throw new Error('父目录无效');
+      if (!targetIno) throw new Error(`目标 Inode ${targetInoId} 不存在`);
+      if (targetIno.ptrs[0] !== 0xffff && targetIno.ptrs[0] < this.userStart) {
+        throw new Error('禁止重命名系统区受保护文件或目录');
+      }
+      const nameBytes = WqxGbk.encodeName14(trimmed);
+
+      const siblings = this.listDirectory(parentInoId, { sortBy: 'raw' });
+      const dup = siblings.find((e) => e.inodeId !== targetInoId && e.name.toLowerCase() === trimmed.toLowerCase());
+      if (dup) {
+        throw new Error(`同目录下已存在同名项：${trimmed}`);
+      }
+
+      const dirBlks = this.getInodeDataBlocks(parentIno);
+      for (let bIdx = 0; bIdx < dirBlks.length; bIdx++) {
+        const cb = dirBlks[bIdx];
+        if (cb < this.userStart) continue;
+        const blkData = this.readChipBlock(cb);
+        const startSlot = bIdx === 0 ? 1 : 0;
+        for (let s = startSlot; s < WqxNand.DATA_BLOCK_SIZE / 16; s++) {
+          const off = s * 16;
+          if (readU16(blkData, off) === targetInoId) {
+            blkData.set(nameBytes, off + 2);
+            this.writeChipBlock(cb, blkData);
+            return;
+          }
+        }
+      }
+      throw new Error('未在父目录中找到目标目录项（或父目录位于系统区）');
+    }
+
+    /**
+     * 按指定顺序重写目录数据块（保留 Slot 0 父目录索引，紧缩已删除空洞并按新顺序写回 NAND）
+     * @param {number} dirInoId
+     * @param {{mode?: 'name-asc'|'name-desc'|'custom', dirsFirst?: boolean, orderedInodeIds?: number[]}} options
+     */
+    sortAndWriteDirectory(dirInoId, options = {}) {
+      const dirIno = this.inodes.get(dirInoId);
+      if (!dirIno || !this.isDirectory(dirIno)) throw new Error('目标不是有效目录');
+      const dirBlks = this.getInodeDataBlocks(dirIno);
+      if (dirBlks.length === 0) throw new Error('目录无数据块');
+      if (dirBlks.some((cb) => cb < this.userStart)) {
+        throw new Error('系统区目录（如 /sysdir）禁止重写排序');
+      }
+
+      const mode = options.mode || 'name-asc';
+      const dirsFirst = options.dirsFirst !== false;
+      const orderedIds = Array.isArray(options.orderedInodeIds) ? options.orderedInodeIds : null;
+
+      // 读取全部块，保留 Block 0 Slot 0（..）以及特殊项
+      const rawBlocks = dirBlks.map((cb) => this.readChipBlock(cb));
+      const slot0 = rawBlocks[0].slice(0, 16);
+      const collected = [];
+
+      for (let bIdx = 0; bIdx < rawBlocks.length; bIdx++) {
+        const blk = rawBlocks[bIdx];
+        const startSlot = bIdx === 0 ? 1 : 0;
+        for (let s = startSlot; s < WqxNand.DATA_BLOCK_SIZE / 16; s++) {
+          const off = s * 16;
+          const eid = readU16(blk, off);
+          if (eid === 0x0000 || eid === 0xffff) continue;
+          const name = WqxGbk.decodeName14(blk, off + 2);
+          if (!name || name === '..') continue;
+          const target = this.inodes.get(eid);
+          collected.push({
+            inodeId: eid,
+            name,
+            isDot: name === '.',
+            isDir: target ? this.isDirectory(target) : false,
+            raw16: blk.slice(off, off + 16),
+          });
+        }
+      }
+
+      const dotEntries = collected.filter((e) => e.isDot);
+      const normalEntries = collected.filter((e) => !e.isDot);
+
+      if (mode === 'custom' && orderedIds) {
+        const rank = new Map();
+        orderedIds.forEach((id, idx) => rank.set(id, idx));
+        normalEntries.sort((a, b) => {
+          const ra = rank.has(a.inodeId) ? rank.get(a.inodeId) : 0x7fffffff;
+          const rb = rank.has(b.inodeId) ? rank.get(b.inodeId) : 0x7fffffff;
+          return ra - rb;
+        });
+      } else if (mode === 'name-desc') {
+        normalEntries.sort((a, b) => {
+          if (dirsFirst && a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+          return b.name.localeCompare(a.name, 'zh-CN');
+        });
+      } else {
+        normalEntries.sort((a, b) => {
+          if (dirsFirst && a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+          return a.name.localeCompare(b.name, 'zh-CN');
+        });
+      }
+
+      const finalEntries = [...dotEntries, ...normalEntries];
+      const slotsPerBlock = WqxNand.DATA_BLOCK_SIZE / 16;
+
+      let cursor = 0;
+      for (let bIdx = 0; bIdx < dirBlks.length; bIdx++) {
+        const outBlk = new Uint8Array(WqxNand.DATA_BLOCK_SIZE);
+        outBlk.fill(0xff);
+        let slot = 0;
+        if (bIdx === 0) {
+          outBlk.set(slot0, 0);
+          slot = 1;
+        }
+        while (slot < slotsPerBlock && cursor < finalEntries.length) {
+          outBlk.set(finalEntries[cursor].raw16, slot * 16);
+          slot++;
+          cursor++;
+        }
+        this.writeChipBlock(dirBlks[bIdx], outBlk);
+      }
+      return finalEntries.length;
+    }
+
+    /**
+     * 删除指定目录下的文件或目录（支持 recursive 递归删除非空用户目录）
+     */
+    deleteEntry(parentInoId, targetInoId, options = {}) {
       const parentIno = this.inodes.get(parentInoId);
       const targetIno = this.inodes.get(targetInoId);
       if (!parentIno || !this.isDirectory(parentIno)) throw new Error('父目录无效');
@@ -600,9 +880,14 @@
         throw new Error('禁止删除系统区受保护文件或目录');
       }
       if (this.isDirectory(targetIno)) {
-        const children = this.listDirectory(targetInoId);
+        const children = this.listDirectory(targetInoId, { sortBy: 'raw' });
         if (children.length > 0) {
-          throw new Error(`目录非空（包含 ${children.length} 项），请先清空目录后再删除`);
+          if (!options.recursive) {
+            throw new Error(`目录非空（包含 ${children.length} 项），请先清空或启用递归删除`);
+          }
+          for (const child of children) {
+            this.deleteEntry(targetInoId, child.inodeId, { recursive: true });
+          }
         }
       }
 

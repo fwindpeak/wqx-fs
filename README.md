@@ -1,32 +1,33 @@
-# 文曲星文件系统与字库工作台（WQX FS & Font Studio）
+# WQX Studio — 文曲星镜像文件系统工作台
 
-纯前端离线工具项目，用于管理文曲星（NC2000 / FC42 / NC2600 / NC3000 / TC1000）真实 `.nor` + `.nand` 镜像中的文件系统、与外界互相导入导出文件、提取 `CCG.BIN` 全尺寸点阵字库与 570 个 16×16 专属图标，以及执行 NAND ↔ DAT 校验转换。
+纯前端、零依赖、完全离线运行的文曲星固件文件编辑器，支持 **NC2000 / FC42 / NC2600 / NC3000 / TC1000** 真实 `.nor` + `.nand` 镜像的直接读写与模拟器格式兼容。
 
-项目**不包含任何演示/模拟数据**，所有解析与写回均严格作用于您加载的真实 ROM 文件。
+## 核心功能
 
-## 目录结构
+1. **一体化固件导入与多格式导出**
+   * 支持一次性多选或拖入 `.nor` + `.nand`（及可选 `.nand0`），或直接导入 `.zip` / `.lavadevice` 固件包与 `.gz` 压缩镜像。
+   * 兼容 `NC2000-wasm` 模拟器固件格式：自动识别并双向转换 `PHYSICAL_ORDER`（物理线性顺序）、`WQX2KUTIL`（32KB Bank 半页交换）、`TC1000_LEE` 格式，以及 `raw` / `wqxfixer (+2B)` / `full_chip`（含 `nand0` 整片）NAND 镜像。
+   * 支持一次打包导出 `.zip` / `.lavadevice`，或一键批量下载修改后的 `.nor` + `.nand` 文件。
+2. **完整文件管理（CRUD + 目录排序写回 + 批量导出）**
+   * 支持导入多个文件（含拖放导入）、新建文本文件、新建文件夹、原地 GBK 文本编辑保存、二进制替换、重命名、单文件/递归目录删除。
+   * 支持按 **磁盘原始顺序** 或 **文件名（A→Z / Z→A，可选目录优先）** 查看，支持在原始顺序下手动上移/下移，并可将当前排序直接写回目录 NAND 块（保留 Slot 0 并重算完整 ECC/XOR/16-bit 块校验和）。
+   * 支持多选批量逐个导出文件、批量打包为 `.zip` 导出或批量删除。
+3. **辅助工具**
+   * **字库工具（CCG.BIN）**：轻量预览 16×16 / 12×12 点阵与 570 个专属图标，支持导出标准 GBK 字库、C 头文件与 PNG 图集。
+   * **NAND ↔ DAT 校验**：剥离/重建 24-bit ECC、XOR 与 Page 31 16-bit 块校验和。
 
-| 路径 | 说明 |
-| :--- | :--- |
-| `index.html` | 主页面入口（可直接用浏览器双击打开，或通过任意静态文件服务器访问） |
-| `styles.css` | 工作台样式表（纯原生 CSS，无外部 CDN 依赖） |
-| `src/gbk-codec.js` | GBK 编解码器（基于 `TextDecoder('gbk')` 动态构建 Unicode→GBK 逆向表） |
-| `src/wqx-nand.js` | NAND 物理块读写、24-bit ECC / XOR / 16-bit 块校验和、NAND↔DAT 互转引擎 |
-| `src/wqx-fs.js` | 跨机型文件系统读写引擎（支持 2 KB / 4 KB NOR 扇区、LBN/物理块两段式寻址、CoW 写回与单级间接块） |
-| `src/wqx-ccg.js` | `CCG.BIN` 字库解析、点阵渲染与 GBK 线性字库 / C 头文件 / PNG 图集导出 |
-| `src/app.js` | 前端界面交互控制器 |
-| `docs/WQX_Filesystem_and_Font_Spec.md` | 完整逆向技术规格文档（含五款机型实测表、6502 Bank 5 入口索引与 Python 参考代码） |
-| `tests/verify_roms.mjs` | Node.js 自动化端到端验证脚本（校验真实 ROM 读写、间接块与 ECC/XOR/校验和） |
+## 本地运行与测试
 
-## 快速启动
+```bash
+# 本地启动静态服务
+python3 -m http.server 8080
+# 浏览器打开 http://localhost:8080
 
-1. **直接打开**：双击 `index.html` 即可在 Chrome / Edge / Firefox / Safari 中离线运行（无需构建或安装依赖）。
-2. **本地静态服务（可选）**：
-   ```bash
-   python3 -m http.server 8080
-   # 访问 http://localhost:8080
-   ```
-3. **运行自动化 ROM 验证测试（需 Node.js 18+）**：
-   ```bash
-   node tests/verify_roms.mjs /path/to/NC2000-wasm/web/public/roms
-   ```
+# 使用真实 ROM 运行端到端读写与模拟器格式校验测试
+node tests/verify_roms.mjs /path/to/roms
+```
+
+## 技术文档
+
+* 文件系统与模拟器固件规范：[docs/WQX_Filesystem_Spec.md](docs/WQX_Filesystem_Spec.md)
+* `CCG.BIN` 点阵字库与 570 图标规范：[docs/WQX_Font_CCG_Spec.md](docs/WQX_Font_CCG_Spec.md)
