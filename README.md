@@ -32,6 +32,13 @@ bun run build
 bun run verify /path/to/roms
 ```
 
+## GitHub Pages 自动部署
+
+仓库已内置 [deploy-pages.yml](.github/workflows/deploy-pages.yml) 工作流：推送到 `main` 分支后自动使用 Bun + Vite 构建 `dist/` 并发布到 GitHub Pages。首次启用时需在 GitHub 仓库完成两步配置：
+
+1. **Settings → Branches**：将默认分支切换为 `main`。
+2. **Settings → Pages → Build and deployment → Source**：选择 **GitHub Actions**。
+
 ## 技术文档
 
 * 文件系统与模拟器固件规范：[docs/WQX_Filesystem_Spec.md](docs/WQX_Filesystem_Spec.md)
