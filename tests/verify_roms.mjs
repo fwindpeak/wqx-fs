@@ -118,12 +118,27 @@ for (const [name, norFile, nandFile] of models) {
       assert.equal(v.valid, true, `${name}: chipBlk=0x${cb.toString(16)} 校验失败: ${v.reason}`);
     }
 
+    // 验证拖拽移动（moveEntry）：创建子目录并移入 a_new.txt
+    const subDirId = remount.createDirectory(dirIno.id, '子目录');
+    const aNewIno = remount.findByPath('/测试目录/a_new.txt');
+    remount.moveEntry(dirIno.id, aNewIno.id, subDirId);
+    assert.equal(remount.findByPath('/测试目录/a_new.txt'), null, `${name}: 移动后原路径应不存在`);
+    assert.ok(remount.findByPath('/测试目录/子目录/a_new.txt'), `${name}: 移动后目标路径应存在`);
+
+    // 验证全盘整体排序（sortAllUserDirectories）与容量可视化报告（getStorageReport）
+    const globalSortRes = remount.sortAllUserDirectories({ mode: 'name-asc', dirsFirst: true });
+    assert.ok(globalSortRes.sortedDirs >= 2, `${name}: 全盘整体排序至少应处理 2 个目录`);
+    const report = remount.getStorageReport();
+    assert.equal(report.blockStates.length, remount.totalNandBlocks, `${name}: 容量位图块数不匹配`);
+    assert.equal(report.systemBlocks + report.userUsedBlocks + report.userFreeBlocks, report.totalBlocks, `${name}: 容量块数统计之和不相等`);
+    assert.ok(report.topFiles.length > 0 && report.rootBreakdown.length > 0, `${name}: 容量排行不应为空`);
+
     // 验证递归删除非空目录
     remount.deleteEntry(0, dirIno.id, { recursive: true });
     const afterDel = new WqxFileSystem(remount.nor, remount.nand);
     assert.equal(afterDel.findByPath('/测试目录'), null, `${name}: 递归删除后目录仍存在`);
 
-    console.log(`  [PASS CRUD+SORT] ${name} 新建/重命名/原地编辑/目录排序写回/递归删除/ECC校验 全部通过`);
+    console.log(`  [PASS CRUD+SORT] ${name} 新建/重命名/原地编辑/移动/全盘排序/容量报告/递归删除/ECC校验 全部通过`);
   }
 
   // 在 nc2000 上额外验证模拟器格式（WQX2KUTIL 半页交换、full_chip 整片 NAND、.lavadevice ZIP 往返）

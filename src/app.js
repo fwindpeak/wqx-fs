@@ -20,10 +20,17 @@
 
     fs: null,
     dirStack: [{ id: 0, name: '/' }],
-    sortMode: 'raw', // 'raw' | 'name-asc' | 'name-desc'
+    viewMode: 'list', // 'list' | 'grid'
+    sortMode: 'raw', // 'raw' | 'name-asc' | 'name-desc' | 'size-desc'
     dirsFirst: true,
     searchQuery: '',
     checkedIds: new Set(),
+
+    draggedInodeId: null,
+    vizExpanded: true,
+    vizRankMode: 'dirs', // 'dirs' | 'files'
+    lastStorageReport: null,
+    blockMapGeom: null,
 
     selectedEntry: null,
     selectedBytes: null,
@@ -107,6 +114,26 @@
     return String(str).replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
   }
 
+  function getFileExt(name) {
+    const idx = name.lastIndexOf('.');
+    if (idx <= 0 || idx === name.length - 1) return '';
+    return name.slice(idx + 1).slice(0, 4).toUpperCase();
+  }
+
+  function setActiveSortButton(mode) {
+    state.sortMode = mode;
+    document.querySelectorAll('.sort-mode-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.sort === mode);
+    });
+  }
+
+  function refreshAllViews() {
+    renderFirmwareBar();
+    renderStorageViz();
+    renderDirectory();
+    renderInspector();
+  }
+
   // ==================== Navigation Tabs ====================
   document.querySelectorAll('.nav-tab').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -172,9 +199,7 @@
       $('btn-load-ccg').classList.toggle('hidden', !hasCcg);
       $('btn-export-zip-label').textContent = state.sourceArchiveType === 'lavadevice' ? '打包导出 .lavadevice' : '打包导出 .zip';
 
-      renderFirmwareBar();
-      renderDirectory();
-      renderInspector();
+      refreshAllViews();
       showToast(`已挂载 ${state.fs.signature}（${state.fs.norFormatLabel}，${state.fs.inodes.size} 个活跃 Inode）`);
     } catch (err) {
       state.fs = null;
@@ -228,7 +253,6 @@
     }
   }
 
-  // Dropzone events
   const dropzone = $('firmware-dropzone');
   const bundleInput = $('input-bundle');
 
@@ -262,7 +286,6 @@
     }
   });
 
-  // Individual slot pickers
   $('input-nor').addEventListener('change', async (e) => {
     const file = e.target.files[0];
     e.target.value = '';
@@ -322,6 +345,7 @@
     state.checkedIds.clear();
     state.selectedEntry = null;
     state.selectedBytes = null;
+    state.lastStorageReport = null;
     $('fs-loaded').classList.add('hidden');
     $('fs-empty').classList.remove('hidden');
     updateSlotCards();
@@ -392,14 +416,8 @@
       const entries = [];
       const isLava = state.sourceArchiveType === 'lavadevice';
 
-      entries.push({
-        name: state.archiveNorEntryPath || norFileName,
-        bytes: norOut,
-      });
-      entries.push({
-        name: state.archiveNandEntryPath || nandFileName,
-        bytes: nandOut,
-      });
+      entries.push({ name: state.archiveNorEntryPath || norFileName, bytes: norOut });
+      entries.push({ name: state.archiveNandEntryPath || nandFileName, bytes: nandOut });
       if (state.fs.nandLayout !== 'full_chip') {
         const nand0Out = state.fs.getNand0OrSynthesize();
         if (nand0Out && (state.nand0Bytes || state.archiveNand0EntryPath)) {
@@ -424,7 +442,147 @@
     }
   });
 
-  // ==================== File Browser, Sorting & CRUD ====================
+  // ==================== NAND Storage Visualization ====================
+  function renderStorageViz() {
+    if (!state.fs) return;
+    const rep = state.fs.getStorageReport();
+    state.lastStorageReport = rep;
+
+    const total = Math.max(1, rep.totalBlocks);
+    const sysPct = (rep.systemBlocks / total) * 100;
+    const usedPct = (rep.userUsedBlocks / total) * 100;
+    const freePct = Math.max(0, 100 - sysPct - usedPct);
+
+    $('viz-summary-text').textContent =
+      `总计 ${formatSize(rep.totalBytes)} · 系统区 ${formatSize(rep.systemBytes)} (${sysPct.toFixed(1)}%) · ` +
+      `用户已用 ${formatSize(rep.userUsedBytes)} (${usedPct.toFixed(1)}%) · ` +
+      `剩余可用 ${formatSize(rep.userFreeBytes)} (${rep.userFreeBlocks} 块)`;
+
+    $('cap-seg-sys').style.width = `${sysPct.toFixed(2)}%`;
+    $('cap-seg-used').style.width = `${usedPct.toFixed(2)}%`;
+    $('cap-seg-free').style.width = `${freePct.toFixed(2)}%`;
+
+    $('storage-viz-details').classList.toggle('hidden', !state.vizExpanded);
+    $('btn-toggle-viz').textContent = state.vizExpanded ? '收起详情' : '展开详情';
+    $('btn-toggle-viz').setAttribute('aria-expanded', String(state.vizExpanded));
+
+    if (!state.vizExpanded) return;
+
+    // 1. Render NAND physical block allocation map
+    const canvas = $('nand-block-map');
+    const cols = rep.totalBlocks > 2560 ? 128 : 64;
+    const rows = Math.ceil(rep.totalBlocks / cols);
+    const cellW = Math.floor(640 / cols);
+    const cellH = Math.max(2, Math.floor(84 / rows));
+    canvas.width = cols * cellW;
+    canvas.height = rows * cellH;
+    state.blockMapGeom = { cols, rows, cellW, cellH, totalBlocks: rep.totalBlocks };
+
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#f6f5f0';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    const colors = ['#8c6d3f', '#186446', '#e2e0d6'];
+    const gap = cellW >= 4 && cellH >= 3 ? 1 : 0;
+    for (let pb = 0; pb < rep.totalBlocks; pb++) {
+      const col = pb % cols;
+      const row = Math.floor(pb / cols);
+      ctx.fillStyle = colors[rep.blockStates[pb]] || '#e2e0d6';
+      ctx.fillRect(col * cellW, row * cellH, Math.max(1, cellW - gap), Math.max(1, cellH - gap));
+    }
+
+    // 2. Render Top Folders / Top Files breakdown
+    renderStorageRankList();
+  }
+
+  function renderStorageRankList() {
+    const rep = state.lastStorageReport;
+    const container = $('viz-rank-list');
+    if (!rep) {
+      container.innerHTML = '';
+      return;
+    }
+
+    const items = state.vizRankMode === 'dirs' ? rep.rootBreakdown : rep.topFiles;
+    const maxBytes = Math.max(1, items[0] ? (items[0].bytes ?? items[0].size) : 1);
+
+    container.innerHTML = '';
+    items.forEach((item) => {
+      const sz = item.bytes !== undefined ? item.bytes : item.size;
+      const pct = Math.max(2, (sz / maxBytes) * 100);
+      const row = document.createElement('div');
+      row.className = 'viz-rank-row';
+      const label = state.vizRankMode === 'dirs' ? (item.isDir ? `/${item.name}` : item.name) : item.path;
+      row.title = `${label} · ${formatSize(sz)} (${item.blocks} 块)`;
+      row.innerHTML = `
+        <span class="viz-rank-name">${escapeHtml(label)}</span>
+        <div class="viz-rank-track"><div class="viz-rank-fill ${item.isSystem ? 'sys' : ''}" style="width:${pct.toFixed(1)}%"></div></div>
+        <span class="viz-rank-size">${formatSize(sz)}</span>
+      `;
+      row.addEventListener('click', () => {
+        if (!state.fs) return;
+        if (state.vizRankMode === 'dirs' && item.isDir) {
+          state.dirStack = [{ id: 0, name: '/' }, { id: item.inodeId, name: item.name }];
+          state.checkedIds.clear();
+          state.selectedEntry = null;
+          state.selectedBytes = null;
+          renderDirectory();
+          renderInspector();
+        } else {
+          // 跳转到对应文件并选中预览
+          const ino = state.fs.inodes.get(item.inodeId);
+          if (!ino) return;
+          selectFile({
+            inodeId: item.inodeId,
+            name: item.name,
+            isDir: false,
+            size: state.fs.getInodeSize(ino),
+            mode: ino.mode,
+            blocks: state.fs.getInodeBlockCount(ino),
+            isSystem: item.isSystem,
+          });
+        }
+      });
+      container.appendChild(row);
+    });
+  }
+
+  $('btn-toggle-viz').addEventListener('click', () => {
+    state.vizExpanded = !state.vizExpanded;
+    renderStorageViz();
+  });
+
+  document.querySelectorAll('.viz-rank-tab').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.viz-rank-tab').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      state.vizRankMode = btn.dataset.rank;
+      renderStorageRankList();
+    });
+  });
+
+  $('nand-block-map').addEventListener('mousemove', (e) => {
+    const geom = state.blockMapGeom;
+    const rep = state.lastStorageReport;
+    if (!geom || !rep) return;
+    const rect = e.target.getBoundingClientRect();
+    const x = ((e.clientX - rect.left) / rect.width) * e.target.width;
+    const y = ((e.clientY - rect.top) / rect.height) * e.target.height;
+    const col = Math.min(geom.cols - 1, Math.max(0, Math.floor(x / geom.cellW)));
+    const row = Math.min(geom.rows - 1, Math.max(0, Math.floor(y / geom.cellH)));
+    const pb = row * geom.cols + col;
+    if (pb < 0 || pb >= geom.totalBlocks) return;
+    const cb = pb + 2;
+    const st = rep.blockStates[pb];
+    const stLabel = st === 0 ? '系统区' : st === 1 ? '用户已用' : '剩余可用';
+    $('viz-block-hover').textContent = `Chip 0x${cb.toString(16).toUpperCase().padStart(4, '0')} (物理 #${pb}) · ${stLabel}`;
+  });
+
+  $('nand-block-map').addEventListener('mouseleave', () => {
+    $('viz-block-hover').textContent = '悬停查看芯片块状态';
+  });
+
+  // ==================== File Browser, View Modes, Drag-and-Drop & CRUD ====================
   function getCurrentDir() {
     return state.dirStack[state.dirStack.length - 1];
   }
@@ -442,9 +600,16 @@
     return entries;
   }
 
+  function clearAllDragHighlights() {
+    document.querySelectorAll('.drag-insert-before, .drag-insert-after, .drag-into-folder, .is-dragging-item').forEach((el) => {
+      el.classList.remove('drag-insert-before', 'drag-insert-after', 'drag-into-folder', 'is-dragging-item');
+    });
+  }
+
   function renderBreadcrumb() {
     const el = $('breadcrumb');
     el.innerHTML = '';
+    const cur = getCurrentDir();
     state.dirStack.forEach((node, idx) => {
       const btn = document.createElement('button');
       btn.className = 'crumb';
@@ -457,6 +622,39 @@
         renderDirectory();
         renderInspector();
       });
+
+      // 支持将当前目录文件拖拽到面包屑上的任意祖先目录实现“移出到上级目录”
+      if (node.id !== cur.id) {
+        btn.addEventListener('dragover', (e) => {
+          if (state.draggedInodeId === null) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'move';
+          btn.classList.add('drag-into-folder');
+        });
+        btn.addEventListener('dragleave', () => btn.classList.remove('drag-into-folder'));
+        btn.addEventListener('drop', (e) => {
+          btn.classList.remove('drag-into-folder');
+          if (state.draggedInodeId === null) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const draggedId = state.draggedInodeId;
+          state.draggedInodeId = null;
+          clearAllDragHighlights();
+          try {
+            state.fs.moveEntry(cur.id, draggedId, node.id);
+            state.checkedIds.delete(draggedId);
+            if (state.selectedEntry && state.selectedEntry.inodeId === draggedId) {
+              state.selectedEntry = null;
+              state.selectedBytes = null;
+            }
+            refreshAllViews();
+            showToast(`已移动到目录 ${node.name}`);
+          } catch (err) {
+            showToast(`移动失败：${err.message}`, true);
+          }
+        });
+      }
+
       el.appendChild(btn);
       if (idx < state.dirStack.length - 1) {
         const sep = document.createElement('span');
@@ -481,6 +679,162 @@
     allChk.indeterminate = count > 0 && count < entries.length;
   }
 
+  function bindEntryDragAndDrop(el, item, idx, entries, cur, isSystemDir, isGrid) {
+    if (isSystemDir || item.isSystem) return;
+    el.setAttribute('draggable', 'true');
+
+    el.addEventListener('dragstart', (e) => {
+      state.draggedInodeId = item.inodeId;
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('application/x-wqx-inode', String(item.inodeId));
+      el.classList.add('is-dragging-item');
+    });
+
+    el.addEventListener('dragend', () => {
+      state.draggedInodeId = null;
+      clearAllDragHighlights();
+    });
+
+    el.addEventListener('dragover', (e) => {
+      if (state.draggedInodeId === null || state.draggedInodeId === item.inodeId) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.dataTransfer.dropEffect = 'move';
+
+      const rect = el.getBoundingClientRect();
+      const ratio = isGrid
+        ? (e.clientX - rect.left) / Math.max(1, rect.width)
+        : (e.clientY - rect.top) / Math.max(1, rect.height);
+
+      el.classList.remove('drag-insert-before', 'drag-insert-after', 'drag-into-folder');
+
+      // 拖到文件夹中部区域 => 移入文件夹；拖到边缘 => 排序插入
+      if (item.isDir && !item.isSystem && ratio >= 0.25 && ratio <= 0.75) {
+        el.classList.add('drag-into-folder');
+        el.dataset.dropAction = 'into';
+      } else if (ratio < 0.5) {
+        el.classList.add('drag-insert-before');
+        el.dataset.dropAction = 'before';
+      } else {
+        el.classList.add('drag-insert-after');
+        el.dataset.dropAction = 'after';
+      }
+    });
+
+    el.addEventListener('dragleave', () => {
+      el.classList.remove('drag-insert-before', 'drag-insert-after', 'drag-into-folder');
+    });
+
+    el.addEventListener('drop', (e) => {
+      if (state.draggedInodeId === null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const draggedId = state.draggedInodeId;
+      const action = el.dataset.dropAction || 'before';
+      state.draggedInodeId = null;
+      clearAllDragHighlights();
+
+      if (draggedId === item.inodeId) return;
+
+      if (action === 'into' && item.isDir) {
+        try {
+          state.fs.moveEntry(cur.id, draggedId, item.inodeId);
+          state.checkedIds.delete(draggedId);
+          if (state.selectedEntry && state.selectedEntry.inodeId === draggedId) {
+            state.selectedEntry = null;
+            state.selectedBytes = null;
+          }
+          refreshAllViews();
+          showToast(`已移入文件夹 ${item.name}`);
+        } catch (err) {
+          showToast(`移动失败：${err.message}`, true);
+        }
+        return;
+      }
+
+      // 拖拽排序并写回当前目录
+      if (state.searchQuery.trim()) {
+        showToast('筛选状态下暂不支持拖拽排序，请先清空搜索框', true);
+        return;
+      }
+      const ids = entries.map((en) => en.inodeId);
+      const fromPos = ids.indexOf(draggedId);
+      if (fromPos < 0) return;
+      ids.splice(fromPos, 1);
+      let targetPos = ids.indexOf(item.inodeId);
+      if (targetPos < 0) return;
+      if (action === 'after') targetPos += 1;
+      ids.splice(targetPos, 0, draggedId);
+
+      try {
+        state.fs.sortAndWriteDirectory(cur.id, { mode: 'custom', orderedInodeIds: ids });
+        setActiveSortButton('raw');
+        refreshAllViews();
+        showToast('已按拖拽顺序写回目录');
+      } catch (err) {
+        showToast(`排序写回失败：${err.message}`, true);
+      }
+    });
+  }
+
+  function handleRenameItem(cur, item) {
+    const nextName = prompt('输入新名称（GBK 编码不超过 14 字节）：', item.name);
+    if (!nextName || nextName.trim() === item.name) return;
+    try {
+      state.fs.renameEntry(cur.id, item.inodeId, nextName.trim());
+      if (state.selectedEntry && state.selectedEntry.inodeId === item.inodeId) {
+        state.selectedEntry = { ...state.selectedEntry, name: nextName.trim() };
+      }
+      refreshAllViews();
+      showToast(`已重命名为 ${nextName.trim()}`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  function handleDeleteItem(cur, item) {
+    let recursive = false;
+    if (item.isDir) {
+      const subCount = state.fs.listDirectory(item.inodeId, { sortBy: 'raw' }).length;
+      if (subCount > 0) {
+        if (!confirm(`文件夹 "${item.name}" 包含 ${subCount} 项，确定递归删除其全部内容吗？`)) return;
+        recursive = true;
+      } else if (!confirm(`确定删除空文件夹 "${item.name}" 吗？`)) {
+        return;
+      }
+    } else if (!confirm(`确定删除文件 "${item.name}" 吗？`)) {
+      return;
+    }
+
+    try {
+      state.fs.deleteEntry(cur.id, item.inodeId, { recursive });
+      state.checkedIds.delete(item.inodeId);
+      if (state.selectedEntry && state.selectedEntry.inodeId === item.inodeId) {
+        state.selectedEntry = null;
+        state.selectedBytes = null;
+      }
+      refreshAllViews();
+      showToast(`已删除：${item.name}`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  function openEntry(item) {
+    if (item.isDir) {
+      state.dirStack.push({ id: item.inodeId, name: item.name });
+      state.checkedIds.clear();
+      state.selectedEntry = null;
+      state.selectedBytes = null;
+      state.searchQuery = '';
+      $('fs-search').value = '';
+      renderDirectory();
+      renderInspector();
+    } else {
+      selectFile(item);
+    }
+  }
+
   function renderDirectory() {
     if (!state.fs) return;
     renderBreadcrumb();
@@ -493,6 +847,18 @@
     updateBatchBar(entries);
     $('dir-summary').textContent = `共 ${entries.length} 项${isSystemDir ? '（系统区只读目录）' : ''}`;
 
+    const isGrid = state.viewMode === 'grid';
+    $('file-table').classList.toggle('hidden', isGrid);
+    $('file-grid').classList.toggle('hidden', !isGrid);
+
+    if (isGrid) {
+      renderGridView(entries, cur, isSystemDir);
+    } else {
+      renderListView(entries, cur, isSystemDir);
+    }
+  }
+
+  function renderListView(entries, cur, isSystemDir) {
     const tbody = $('file-tbody');
     tbody.innerHTML = '';
 
@@ -501,7 +867,7 @@
       return;
     }
 
-    const canReorderRows = state.sortMode === 'raw' && !state.searchQuery.trim() && !isSystemDir;
+    const canStepReorder = state.sortMode === 'raw' && !state.searchQuery.trim() && !isSystemDir;
 
     entries.forEach((item, idx) => {
       const tr = document.createElement('tr');
@@ -519,14 +885,18 @@
         ? '<svg class="entry-icon entry-icon--dir" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>'
         : '<svg class="entry-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
 
-      const moveBtns = canReorderRows
+      const grip = !isSystemDir && !item.isSystem
+        ? '<span class="drag-grip" title="拖拽排序或拖入文件夹">⋮⋮</span>'
+        : '';
+
+      const moveBtns = canStepReorder
         ? `<button class="icon-btn act-up" title="上移" ${idx === 0 ? 'disabled' : ''}>↑</button><button class="icon-btn act-down" title="下移" ${idx === entries.length - 1 ? 'disabled' : ''}>↓</button>`
         : '';
 
       tr.innerHTML = `
         <td class="col-chk"><input type="checkbox" class="row-chk" ${state.checkedIds.has(item.inodeId) ? 'checked' : ''} aria-label="选择 ${escapeHtml(item.name)}" /></td>
         <td class="col-ord num">${item.slotIndex}</td>
-        <td><button type="button" class="entry-btn">${iconSvg}<span>${escapeHtml(item.name)}</span></button></td>
+        <td><button type="button" class="entry-btn">${grip}${iconSvg}<span>${escapeHtml(item.name)}</span></button></td>
         <td class="col-type">${badge}</td>
         <td class="col-size num">${item.isDir ? '—' : formatSize(item.size)}</td>
         <td class="col-ino num">#${item.inodeId}</td>
@@ -540,55 +910,23 @@
         </td>
       `;
 
+      bindEntryDragAndDrop(tr, item, idx, entries, cur, isSystemDir, false);
+
       tr.querySelector('.row-chk').addEventListener('change', (ev) => {
         if (ev.target.checked) state.checkedIds.add(item.inodeId);
         else state.checkedIds.delete(item.inodeId);
         updateBatchBar(entries);
       });
 
-      tr.querySelector('.entry-btn').addEventListener('click', () => {
-        if (item.isDir) {
-          state.dirStack.push({ id: item.inodeId, name: item.name });
-          state.checkedIds.clear();
-          state.selectedEntry = null;
-          state.selectedBytes = null;
-          state.searchQuery = '';
-          $('fs-search').value = '';
-          renderDirectory();
-          renderInspector();
-        } else {
-          selectFile(item);
-        }
-      });
+      tr.querySelector('.entry-btn').addEventListener('click', () => openEntry(item));
 
       const upBtn = tr.querySelector('.act-up');
-      if (upBtn) {
-        upBtn.addEventListener('click', () => moveEntryInDir(cur.id, entries, idx, idx - 1));
-      }
+      if (upBtn) upBtn.addEventListener('click', () => moveEntryInDir(cur.id, entries, idx, idx - 1));
       const downBtn = tr.querySelector('.act-down');
-      if (downBtn) {
-        downBtn.addEventListener('click', () => moveEntryInDir(cur.id, entries, idx, idx + 1));
-      }
+      if (downBtn) downBtn.addEventListener('click', () => moveEntryInDir(cur.id, entries, idx, idx + 1));
 
       const renBtn = tr.querySelector('.act-ren');
-      if (renBtn) {
-        renBtn.addEventListener('click', () => {
-          const nextName = prompt('输入新名称（GBK 编码不超过 14 字节）：', item.name);
-          if (!nextName || nextName.trim() === item.name) return;
-          try {
-            state.fs.renameEntry(cur.id, item.inodeId, nextName.trim());
-            if (state.selectedEntry && state.selectedEntry.inodeId === item.inodeId) {
-              state.selectedEntry = { ...state.selectedEntry, name: nextName.trim() };
-            }
-            renderFirmwareBar();
-            renderDirectory();
-            renderInspector();
-            showToast(`已重命名为 ${nextName.trim()}`);
-          } catch (err) {
-            showToast(err.message, true);
-          }
-        });
-      }
+      if (renBtn) renBtn.addEventListener('click', () => handleRenameItem(cur, item));
 
       const expBtn = tr.querySelector('.act-exp');
       if (expBtn) {
@@ -599,39 +937,88 @@
       }
 
       const delBtn = tr.querySelector('.act-del');
-      if (delBtn) {
-        delBtn.addEventListener('click', () => {
-          let recursive = false;
-          if (item.isDir) {
-            const subCount = state.fs.listDirectory(item.inodeId, { sortBy: 'raw' }).length;
-            if (subCount > 0) {
-              if (!confirm(`文件夹 "${item.name}" 包含 ${subCount} 项，确定递归删除其全部内容吗？`)) return;
-              recursive = true;
-            } else if (!confirm(`确定删除空文件夹 "${item.name}" 吗？`)) {
-              return;
-            }
-          } else if (!confirm(`确定删除文件 "${item.name}" 吗？`)) {
-            return;
-          }
+      if (delBtn) delBtn.addEventListener('click', () => handleDeleteItem(cur, item));
 
-          try {
-            state.fs.deleteEntry(cur.id, item.inodeId, { recursive });
-            state.checkedIds.delete(item.inodeId);
-            if (state.selectedEntry && state.selectedEntry.inodeId === item.inodeId) {
-              state.selectedEntry = null;
-              state.selectedBytes = null;
-            }
-            renderFirmwareBar();
-            renderDirectory();
-            renderInspector();
-            showToast(`已删除：${item.name}`);
-          } catch (err) {
-            showToast(err.message, true);
-          }
+      tbody.appendChild(tr);
+    });
+  }
+
+  function renderGridView(entries, cur, isSystemDir) {
+    const grid = $('file-grid');
+    grid.innerHTML = '';
+
+    if (entries.length === 0) {
+      grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;color:var(--muted);padding:32px;">当前目录为空</div>';
+      return;
+    }
+
+    entries.forEach((item, idx) => {
+      const tile = document.createElement('div');
+      tile.className = 'grid-tile';
+      if (state.selectedEntry && state.selectedEntry.inodeId === item.inodeId) {
+        tile.classList.add('selected');
+      }
+
+      const ext = item.isDir ? '' : getFileExt(item.name);
+      const iconCls = item.isDir ? 'tile-icon tile-icon--dir' : item.isSystem ? 'tile-icon tile-icon--sys' : 'tile-icon';
+      const svg = item.isDir
+        ? '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>'
+        : ext === 'LAV'
+        ? '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="4" width="16" height="16" rx="2"/><polyline points="9 9 12 12 9 15"/><line x1="13" y1="15" x2="16" y2="15"/></svg>'
+        : '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
+
+      tile.innerHTML = `
+        <div class="tile-top">
+          <input type="checkbox" class="row-chk" ${state.checkedIds.has(item.inodeId) ? 'checked' : ''} aria-label="选择 ${escapeHtml(item.name)}" />
+          <span class="tile-slot">#${item.slotIndex}</span>
+        </div>
+        <div class="${iconCls}">
+          ${svg}
+          ${ext ? `<span class="tile-ext">${escapeHtml(ext)}</span>` : item.isSystem ? '<span class="tile-ext">SYS</span>' : ''}
+        </div>
+        <div class="tile-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</div>
+        <div class="tile-meta">${item.isDir ? '目录' : formatSize(item.size)}</div>
+        <div class="tile-actions">
+          ${!item.isSystem && !isSystemDir ? '<button type="button" class="btn btn-ghost btn-xs act-ren">改名</button>' : ''}
+          ${!item.isDir ? '<button type="button" class="btn btn-ghost btn-xs act-exp">导出</button>' : ''}
+          ${!item.isSystem && !isSystemDir ? '<button type="button" class="btn btn-danger btn-xs act-del">删</button>' : ''}
+        </div>
+      `;
+
+      bindEntryDragAndDrop(tile, item, idx, entries, cur, isSystemDir, true);
+
+      tile.querySelector('.row-chk').addEventListener('click', (ev) => ev.stopPropagation());
+      tile.querySelector('.row-chk').addEventListener('change', (ev) => {
+        if (ev.target.checked) state.checkedIds.add(item.inodeId);
+        else state.checkedIds.delete(item.inodeId);
+        updateBatchBar(entries);
+      });
+
+      tile.addEventListener('click', () => openEntry(item));
+
+      const renBtn = tile.querySelector('.act-ren');
+      if (renBtn) {
+        renBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          handleRenameItem(cur, item);
+        });
+      }
+      const expBtn = tile.querySelector('.act-exp');
+      if (expBtn) {
+        expBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          downloadBlob(state.fs.readFile(item.inodeId), item.name);
+        });
+      }
+      const delBtn = tile.querySelector('.act-del');
+      if (delBtn) {
+        delBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          handleDeleteItem(cur, item);
         });
       }
 
-      tbody.appendChild(tr);
+      grid.appendChild(tile);
     });
   }
 
@@ -643,20 +1030,27 @@
     ids[toIdx] = tmp;
     try {
       state.fs.sortAndWriteDirectory(dirId, { mode: 'custom', orderedInodeIds: ids });
-      renderFirmwareBar();
-      renderDirectory();
+      refreshAllViews();
       showToast('已更新目录磁盘顺序');
     } catch (err) {
       showToast(err.message, true);
     }
   }
 
-  // Sort mode controls
-  document.querySelectorAll('.order-bar .seg-btn').forEach((btn) => {
+  // View mode toggle (List / Large Icons)
+  document.querySelectorAll('.view-mode-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      document.querySelectorAll('.order-bar .seg-btn').forEach((b) => b.classList.remove('active'));
+      document.querySelectorAll('.view-mode-btn').forEach((b) => b.classList.remove('active'));
       btn.classList.add('active');
-      state.sortMode = btn.dataset.sort;
+      state.viewMode = btn.dataset.viewMode;
+      renderDirectory();
+    });
+  });
+
+  // Sort mode controls
+  document.querySelectorAll('.sort-mode-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      setActiveSortButton(btn.dataset.sort);
       renderDirectory();
     });
   });
@@ -679,20 +1073,37 @@
       if (state.sortMode === 'raw') {
         const rawIds = state.fs.listDirectory(cur.id, { sortBy: 'raw' }).map((e) => e.inodeId);
         count = state.fs.sortAndWriteDirectory(cur.id, { mode: 'custom', orderedInodeIds: rawIds });
-        showToast(`已按原始顺序紧缩并写回目录（${count} 项）`);
+        showToast(`已按原始顺序紧缩并写回当前目录（${count} 项）`);
+      } else if (state.sortMode === 'size-desc') {
+        const sortedIds = state.fs.listDirectory(cur.id, { sortBy: 'size-desc', dirsFirst: state.dirsFirst }).map((e) => e.inodeId);
+        count = state.fs.sortAndWriteDirectory(cur.id, { mode: 'custom', orderedInodeIds: sortedIds });
+        setActiveSortButton('raw');
+        showToast(`已按文件大小排序写回当前目录（${count} 项）`);
       } else {
         count = state.fs.sortAndWriteDirectory(cur.id, { mode: state.sortMode, dirsFirst: state.dirsFirst });
-        // 写回后切回原始顺序即可直观看到磁盘新顺序
-        state.sortMode = 'raw';
-        document.querySelectorAll('.order-bar .seg-btn').forEach((b) => {
-          b.classList.toggle('active', b.dataset.sort === 'raw');
-        });
+        setActiveSortButton('raw');
         showToast(`已按文件名排序写入目录块（${count} 项），当前已切换为磁盘原始顺序`);
       }
-      renderFirmwareBar();
-      renderDirectory();
+      refreshAllViews();
     } catch (err) {
       showToast(`写入排序失败：${err.message}`, true);
+    }
+  });
+
+  $('btn-sort-all-dirs').addEventListener('click', () => {
+    if (!state.fs) return;
+    const effectiveMode = state.sortMode === 'name-desc' ? 'name-desc' : 'name-asc';
+    const label = effectiveMode === 'name-desc' ? '名称 Z→A' : '名称 A→Z';
+    if (!confirm(`确定按“${label}${state.dirsFirst ? ' · 目录优先' : ''}”对全盘所有用户区目录执行整体排序并写回 NAND 吗？`)) {
+      return;
+    }
+    try {
+      const res = state.fs.sortAllUserDirectories({ mode: effectiveMode, dirsFirst: state.dirsFirst });
+      setActiveSortButton('raw');
+      refreshAllViews();
+      showToast(`全盘整体排序完成：已写回 ${res.sortedDirs} 个目录，共 ${res.totalEntries} 个目录项`);
+    } catch (err) {
+      showToast(`整体排序失败：${err.message}`, true);
     }
   });
 
@@ -783,14 +1194,12 @@
       }
     }
     if (deleted > 0) {
-      renderFirmwareBar();
-      renderDirectory();
-      renderInspector();
+      refreshAllViews();
       showToast(`已批量删除 ${deleted} 项`);
     }
   });
 
-  // Import files into current directory (picker + drag-and-drop)
+  // External OS file drop into current directory
   async function importFilesToCurrentDir(fileList) {
     if (!state.fs) return;
     const files = Array.from(fileList || []);
@@ -807,8 +1216,7 @@
       }
     }
     if (ok > 0) {
-      renderFirmwareBar();
-      renderDirectory();
+      refreshAllViews();
       showToast(`已导入 ${ok} 个文件到 ${cur.name}`);
     }
   }
@@ -821,23 +1229,25 @@
   const tableDrop = $('file-table-drop');
   ['dragenter', 'dragover'].forEach((ev) => {
     tableDrop.addEventListener(ev, (e) => {
+      if (state.draggedInodeId !== null) return;
       e.preventDefault();
       tableDrop.classList.add('is-dragging');
     });
   });
   ['dragleave', 'drop'].forEach((ev) => {
     tableDrop.addEventListener(ev, (e) => {
-      e.preventDefault();
       tableDrop.classList.remove('is-dragging');
+      if (state.draggedInodeId !== null) return;
+      e.preventDefault();
     });
   });
   tableDrop.addEventListener('drop', (e) => {
-    if (e.dataTransfer && e.dataTransfer.files) {
+    if (state.draggedInodeId !== null) return;
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       importFilesToCurrentDir(e.dataTransfer.files);
     }
   });
 
-  // Create new text file & new directory
   $('btn-new-file').addEventListener('click', () => {
     if (!state.fs) return;
     const name = prompt('请输入新文件名（GBK 编码不超过 14 字节，如 note.txt）：');
@@ -845,8 +1255,7 @@
     const cur = getCurrentDir();
     try {
       const id = state.fs.importFile(cur.id, name.trim(), new Uint8Array(0));
-      renderFirmwareBar();
-      renderDirectory();
+      refreshAllViews();
       const created = state.fs.listDirectory(cur.id, { sortBy: 'raw' }).find((e) => e.inodeId === id);
       if (created) {
         state.inspectorView = 'edit';
@@ -866,8 +1275,7 @@
     const cur = getCurrentDir();
     try {
       state.fs.createDirectory(cur.id, name.trim());
-      renderFirmwareBar();
-      renderDirectory();
+      refreshAllViews();
       showToast(`已新建目录：${name.trim()}`);
     } catch (err) {
       showToast(err.message, true);
@@ -920,8 +1328,7 @@
     if (state.inspectorView === 'edit') {
       body.classList.add('hidden');
       editorWrap.classList.remove('hidden');
-      const text = WqxGbk.decodeGbk(state.selectedBytes);
-      textarea.value = text;
+      textarea.value = WqxGbk.decodeGbk(state.selectedBytes);
       textarea.readOnly = !canEdit;
       $('btn-save-edit').disabled = !canEdit;
       $('editor-byte-count').textContent = canEdit
@@ -967,9 +1374,7 @@
         size: state.fs.getInodeSize(updatedIno),
         blocks: state.fs.getInodeBlockCount(updatedIno),
       };
-      renderFirmwareBar();
-      renderDirectory();
-      renderInspector();
+      refreshAllViews();
       showToast(`已保存 ${state.selectedEntry.name}（${encoded.length.toLocaleString()} B）`);
     } catch (err) {
       showToast(`保存失败：${err.message}`, true);
@@ -990,9 +1395,7 @@
         size: state.fs.getInodeSize(updatedIno),
         blocks: state.fs.getInodeBlockCount(updatedIno),
       };
-      renderFirmwareBar();
-      renderDirectory();
-      renderInspector();
+      refreshAllViews();
       showToast(`已替换 ${state.selectedEntry.name} 内容（${formatSize(bytes.length)}）`);
     } catch (err) {
       showToast(`替换失败：${err.message}`, true);

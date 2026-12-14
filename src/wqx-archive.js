@@ -11,7 +11,7 @@
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this, function (WqxNand) {
   const isNode = typeof process !== 'undefined' && process.versions && process.versions.node;
-  const nodeZlib = isNode ? require('node:zlib') : null;
+  const nodeZlib = isNode && typeof require === 'function' ? require(['node', 'zlib'].join(':')) : null;
 
   const SIG_LOCAL_FILE_HEADER = 0x04034b50;
   const SIG_CENTRAL_DIR_HEADER = 0x02014b50;

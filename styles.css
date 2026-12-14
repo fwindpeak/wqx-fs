@@ -569,6 +569,347 @@ code {
   gap: 6px;
 }
 
+/* ==================== NAND Storage Visualization ==================== */
+.storage-viz {
+  margin-bottom: 14px;
+  padding: 12px 16px;
+}
+
+.storage-viz-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.storage-viz-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.viz-heading {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.viz-summary {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.storage-viz-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+}
+
+.dot-sys { background: #8c6d3f; }
+.dot-used { background: var(--accent); }
+.dot-free { background: #e2e0d6; border: 1px solid var(--border-strong); }
+
+.capacity-bar {
+  display: flex;
+  height: 10px;
+  border-radius: var(--r-sm);
+  overflow: hidden;
+  background: #e2e0d6;
+  border: 1px solid var(--border);
+}
+
+.cap-seg {
+  height: 100%;
+  transition: width 200ms ease;
+}
+
+.cap-seg--sys { background: #8c6d3f; }
+.cap-seg--used { background: var(--accent); }
+.cap-seg--free { background: transparent; }
+
+.storage-viz-details {
+  display: grid;
+  grid-template-columns: 1.35fr 1fr;
+  gap: 16px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.viz-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.viz-hover-readout {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.blockmap-wrap {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 8px;
+}
+
+#nand-block-map {
+  display: block;
+  width: 100%;
+  height: 84px;
+  image-rendering: pixelated;
+  cursor: crosshair;
+}
+
+.viz-rank-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 102px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.viz-rank-row {
+  display: grid;
+  grid-template-columns: minmax(90px, 1.1fr) 1fr 70px;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 4px;
+  border-radius: var(--r-sm);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.viz-rank-row:hover {
+  background: var(--surface-hover);
+}
+
+.viz-rank-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.viz-rank-track {
+  height: 6px;
+  background: var(--surface-alt);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.viz-rank-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 2px;
+}
+
+.viz-rank-fill.sys {
+  background: #8c6d3f;
+}
+
+.viz-rank-size {
+  text-align: right;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ==================== Large Icon Grid & Drag Feedback ==================== */
+.file-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
+  gap: 10px;
+  padding: 12px;
+}
+
+.grid-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 10px 8px 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 120ms ease, background 120ms ease, transform 100ms ease;
+}
+
+.grid-tile:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+
+.grid-tile.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.grid-tile.is-dragging-item,
+.file-table tbody tr.is-dragging-item {
+  opacity: 0.4;
+}
+
+.grid-tile.drag-insert-before {
+  box-shadow: -3px 0 0 0 var(--accent);
+}
+
+.grid-tile.drag-insert-after {
+  box-shadow: 3px 0 0 0 var(--accent);
+}
+
+.file-table tbody tr.drag-insert-before td {
+  box-shadow: inset 0 2px 0 0 var(--accent);
+}
+
+.file-table tbody tr.drag-insert-after td {
+  box-shadow: inset 0 -2px 0 0 var(--accent);
+}
+
+.grid-tile.drag-into-folder,
+.file-table tbody tr.drag-into-folder td,
+.crumb.drag-into-folder {
+  background: var(--accent-soft) !important;
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.tile-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.tile-slot {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.tile-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--r-md);
+  background: var(--surface-alt);
+  color: var(--ink-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 8px;
+  position: relative;
+}
+
+.tile-icon--dir {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.tile-icon--sys {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.tile-ext {
+  position: absolute;
+  bottom: -4px;
+  right: -5px;
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--ink);
+  color: #fff;
+  line-height: 14px;
+  text-transform: uppercase;
+}
+
+.tile-name {
+  width: 100%;
+  text-align: center;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.3;
+  word-break: break-all;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  min-height: 32px;
+}
+
+.tile-meta {
+  margin-top: 2px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.tile-actions {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 110ms ease;
+}
+
+.grid-tile:hover .tile-actions,
+.grid-tile.selected .tile-actions,
+.grid-tile:focus-within .tile-actions {
+  opacity: 1;
+}
+
+.drag-grip {
+  color: var(--muted);
+  cursor: grab;
+  display: inline-flex;
+  align-items: center;
+  margin-right: 4px;
+}
+
+.drag-grip:active {
+  cursor: grabbing;
+}
+
 /* ==================== Workbench Grid ==================== */
 .workbench-grid {
   display: grid;
@@ -1180,6 +1521,7 @@ code {
 
 /* ==================== Responsive ==================== */
 @media (max-width: 1080px) {
+  .storage-viz-details,
   .workbench-grid,
   .font-bottom-grid,
   .converter-grid {

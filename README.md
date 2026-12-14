@@ -19,12 +19,17 @@
 ## 本地运行与测试
 
 ```bash
-# 本地启动静态服务
-python3 -m http.server 8080
-# 浏览器打开 http://localhost:8080
+# 安装依赖（仅开发服务器 Vite）
+bun install
+
+# 启动热加载开发服务器 (HMR)
+bun dev
+
+# 构建静态产物到 dist/
+bun run build
 
 # 使用真实 ROM 运行端到端读写与模拟器格式校验测试
-node tests/verify_roms.mjs /path/to/roms
+bun run verify /path/to/roms
 ```
 
 ## 技术文档

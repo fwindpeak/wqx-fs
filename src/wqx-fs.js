@@ -869,6 +869,237 @@
     }
 
     /**
+     * 整体排序并写回全部用户区目录（从根目录递归遍历）
+     */
+    sortAllUserDirectories(options = {}) {
+      const visited = new Set();
+      let sortedDirs = 0;
+      let totalEntries = 0;
+
+      const walk = (dirId) => {
+        if (visited.has(dirId)) return;
+        visited.add(dirId);
+        const dirIno = this.inodes.get(dirId);
+        if (!dirIno || !this.isDirectory(dirIno)) return;
+        const dirBlks = this.getInodeDataBlocks(dirIno);
+        const isSys = dirBlks.length === 0 || dirBlks.some((cb) => cb < this.userStart);
+        if (!isSys) {
+          totalEntries += this.sortAndWriteDirectory(dirId, options);
+          sortedDirs++;
+        }
+        const children = this.listDirectory(dirId, { sortBy: 'raw' });
+        for (const child of children) {
+          if (child.isDir) walk(child.inodeId);
+        }
+      };
+
+      walk(0);
+      return { sortedDirs, totalEntries };
+    }
+
+    /**
+     * 移动用户区文件或文件夹到另一个用户区目录（支持拖拽移动）
+     */
+    moveEntry(srcDirId, targetInoId, dstDirId) {
+      if (srcDirId === dstDirId) return;
+      const srcDir = this.inodes.get(srcDirId);
+      const dstDir = this.inodes.get(dstDirId);
+      const targetIno = this.inodes.get(targetInoId);
+      if (!srcDir || !this.isDirectory(srcDir)) throw new Error('源目录无效');
+      if (!dstDir || !this.isDirectory(dstDir)) throw new Error('目标目录无效');
+      if (!targetIno) throw new Error(`目标 Inode ${targetInoId} 不存在`);
+      if (targetInoId === dstDirId) throw new Error('不能将目录移动到自身');
+
+      const srcBlks = this.getInodeDataBlocks(srcDir);
+      const dstBlks = this.getInodeDataBlocks(dstDir);
+      if (srcBlks.some((cb) => cb < this.userStart) || dstBlks.some((cb) => cb < this.userStart)) {
+        throw new Error('系统区目录禁止移入或移出文件');
+      }
+      if (targetIno.ptrs[0] !== 0xffff && targetIno.ptrs[0] < this.userStart) {
+        throw new Error('系统区受保护文件或目录禁止移动');
+      }
+
+      // 若移动的是目录，防止移入自己的子目录造成环路
+      if (this.isDirectory(targetIno)) {
+        const isDescendant = (parentId, needleId, seen = new Set()) => {
+          if (seen.has(parentId)) return false;
+          seen.add(parentId);
+          for (const child of this.listDirectory(parentId, { sortBy: 'raw' })) {
+            if (child.inodeId === needleId) return true;
+            if (child.isDir && isDescendant(child.inodeId, needleId, seen)) return true;
+          }
+          return false;
+        };
+        if (isDescendant(targetInoId, dstDirId)) {
+          throw new Error('不能将目录移动到其子目录中');
+        }
+      }
+
+      const srcList = this.listDirectory(srcDirId, { sortBy: 'raw' });
+      const hit = srcList.find((e) => e.inodeId === targetInoId);
+      if (!hit) throw new Error('源目录中未找到要移动的项目');
+
+      const dstDup = this.listDirectory(dstDirId, { sortBy: 'raw' }).find(
+        (e) => e.name.toLowerCase() === hit.name.toLowerCase()
+      );
+      if (dstDup) throw new Error(`目标目录已存在同名项：${hit.name}`);
+
+      // 1. 先在目标目录写入目录项
+      this._appendDirEntry(dstDirId, targetInoId, hit.name);
+
+      // 2. 从源目录清除旧目录项
+      let removed = false;
+      for (let bIdx = 0; bIdx < srcBlks.length; bIdx++) {
+        const cb = srcBlks[bIdx];
+        const blkData = this.readChipBlock(cb);
+        const startSlot = bIdx === 0 ? 1 : 0;
+        for (let s = startSlot; s < WqxNand.DATA_BLOCK_SIZE / 16; s++) {
+          const off = s * 16;
+          if (readU16(blkData, off) === targetInoId) {
+            writeU16(blkData, off, 0x0000);
+            this.writeChipBlock(cb, blkData);
+            removed = true;
+            break;
+          }
+        }
+        if (removed) break;
+      }
+
+      // 3. 若移动的是目录，更新其 Slot 0 的父目录 Inode 号
+      if (this.isDirectory(targetIno)) {
+        const tBlks = this.getInodeDataBlocks(targetIno);
+        if (tBlks.length > 0 && tBlks[0] >= this.userStart) {
+          const tBlkData = this.readChipBlock(tBlks[0]);
+          writeU16(tBlkData, 0, dstDirId);
+          this.writeChipBlock(tBlks[0], tBlkData);
+        }
+      }
+      this.dirty = true;
+    }
+
+    /**
+     * 生成 NAND 容量可视化报告（物理块状态位图 + 顶层目录占用 + 最大文件排行）
+     */
+    getStorageReport() {
+      const blkSize = WqxNand.DATA_BLOCK_SIZE;
+      const totalBlocks = this.totalNandBlocks;
+      const usedSet = this.getUsedBlocksSet();
+      const blockStates = new Uint8Array(totalBlocks); // 0=system, 1=user_used, 2=user_free
+
+      let systemBlocks = 0;
+      let userUsedBlocks = 0;
+      let userFreeBlocks = 0;
+
+      for (let pb = 0; pb < totalBlocks; pb++) {
+        const cb = pb + 2;
+        if (cb < this.userStart) {
+          blockStates[pb] = 0;
+          systemBlocks++;
+        } else {
+          const alloc = this.bitmapOff >= 0 ? this.isBlockAllocated(cb) : usedSet.has(cb);
+          if (alloc) {
+            blockStates[pb] = 1;
+            userUsedBlocks++;
+          } else {
+            blockStates[pb] = 2;
+            userFreeBlocks++;
+          }
+        }
+      }
+
+      const allFiles = [];
+      const visitedDirs = new Set();
+
+      const measureTree = (dirId, prefixPath) => {
+        if (visitedDirs.has(dirId)) return { bytes: 0, blocks: 0, fileCount: 0 };
+        visitedDirs.add(dirId);
+        let bytes = 0;
+        let blocks = 0;
+        let fileCount = 0;
+        const entries = this.listDirectory(dirId, { sortBy: 'raw' });
+        for (const e of entries) {
+          const fullPath = prefixPath === '/' ? `/${e.name}` : `${prefixPath}/${e.name}`;
+          if (e.isDir) {
+            const sub = measureTree(e.inodeId, fullPath);
+            bytes += sub.bytes;
+            blocks += sub.blocks + e.blocks;
+            fileCount += sub.fileCount;
+          } else {
+            bytes += e.size;
+            blocks += e.blocks;
+            fileCount += 1;
+            allFiles.push({
+              inodeId: e.inodeId,
+              parentId: dirId,
+              name: e.name,
+              path: fullPath,
+              size: e.size,
+              blocks: e.blocks,
+              isSystem: e.isSystem,
+            });
+          }
+        }
+        return { bytes, blocks, fileCount };
+      };
+
+      const rootEntries = this.listDirectory(0, { sortBy: 'raw' });
+      const rootBreakdown = [];
+      for (const e of rootEntries) {
+        if (e.isDir) {
+          const sub = measureTree(e.inodeId, `/${e.name}`);
+          rootBreakdown.push({
+            inodeId: e.inodeId,
+            name: e.name,
+            isDir: true,
+            isSystem: e.isSystem,
+            bytes: sub.bytes,
+            blocks: sub.blocks + e.blocks,
+            fileCount: sub.fileCount,
+          });
+        } else {
+          allFiles.push({
+            inodeId: e.inodeId,
+            parentId: 0,
+            name: e.name,
+            path: `/${e.name}`,
+            size: e.size,
+            blocks: e.blocks,
+            isSystem: e.isSystem,
+          });
+          rootBreakdown.push({
+            inodeId: e.inodeId,
+            name: e.name,
+            isDir: false,
+            isSystem: e.isSystem,
+            bytes: e.size,
+            blocks: e.blocks,
+            fileCount: 1,
+          });
+        }
+      }
+
+      allFiles.sort((a, b) => b.size - a.size);
+      rootBreakdown.sort((a, b) => b.bytes - a.bytes);
+
+      return {
+        blockSize: blkSize,
+        totalBlocks,
+        totalBytes: totalBlocks * blkSize,
+        systemBlocks,
+        systemBytes: systemBlocks * blkSize,
+        userTotalBlocks: userUsedBlocks + userFreeBlocks,
+        userTotalBytes: (userUsedBlocks + userFreeBlocks) * blkSize,
+        userUsedBlocks,
+        userUsedBytes: userUsedBlocks * blkSize,
+        userFreeBlocks,
+        userFreeBytes: userFreeBlocks * blkSize,
+        blockStates,
+        topFiles: allFiles.slice(0, 10),
+        rootBreakdown: rootBreakdown.slice(0, 8),
+      };
+    }
+
+    /**
      * 删除指定目录下的文件或目录（支持 recursive 递归删除非空用户目录）
      */
     deleteEntry(parentInoId, targetInoId, options = {}) {

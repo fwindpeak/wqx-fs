@@ -5,7 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>WQX Studio — 文曲星镜像文件系统工作台</title>
   <meta name="description" content="纯前端离线文曲星 NOR / NAND 固件文件系统编辑器，支持模拟器格式读写、压缩包导入导出、目录排序写回与 CCG 字库工具。" />
-  <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <a class="skip-link" href="#main-workspace">跳到主工作区</a>
@@ -160,6 +159,51 @@
           </div>
         </div>
 
+        <!-- NAND 容量可视化面板 -->
+        <div id="storage-viz-card" class="card storage-viz">
+          <div class="storage-viz-top">
+            <div class="storage-viz-title">
+              <span class="viz-heading">NAND 存储容量</span>
+              <span id="viz-summary-text" class="viz-summary"></span>
+            </div>
+            <div class="storage-viz-legend">
+              <span class="legend-item"><i class="dot dot-sys"></i>系统区</span>
+              <span class="legend-item"><i class="dot dot-used"></i>用户已用</span>
+              <span class="legend-item"><i class="dot dot-free"></i>剩余可用</span>
+              <button id="btn-toggle-viz" class="btn btn-ghost btn-xs" aria-expanded="true">收起详情</button>
+            </div>
+          </div>
+
+          <div class="capacity-bar" role="img" aria-label="NAND 容量占比条">
+            <div id="cap-seg-sys" class="cap-seg cap-seg--sys"></div>
+            <div id="cap-seg-used" class="cap-seg cap-seg--used"></div>
+            <div id="cap-seg-free" class="cap-seg cap-seg--free"></div>
+          </div>
+
+          <div id="storage-viz-details" class="storage-viz-details">
+            <div class="viz-blockmap-col">
+              <div class="viz-subhead">
+                <span>物理块分配位图（每格 = 16 KB 块）</span>
+                <span id="viz-block-hover" class="viz-hover-readout">悬停查看芯片块状态</span>
+              </div>
+              <div class="blockmap-wrap">
+                <canvas id="nand-block-map" width="640" height="84"></canvas>
+              </div>
+            </div>
+
+            <div class="viz-rank-col">
+              <div class="viz-subhead">
+                <span>空间占用排行</span>
+                <div class="seg-group">
+                  <button class="seg-btn viz-rank-tab active" data-rank="dirs">目录占比</button>
+                  <button class="seg-btn viz-rank-tab" data-rank="files">最大文件</button>
+                </div>
+              </div>
+              <div id="viz-rank-list" class="viz-rank-list"></div>
+            </div>
+          </div>
+        </div>
+
         <!-- 主编辑双栏：左文件浏览 + 右预览编辑 -->
         <div class="workbench-grid">
           <!-- 左侧：文件管理器 -->
@@ -182,14 +226,18 @@
               </div>
             </div>
 
-            <!-- 排序与写回控制栏 -->
+            <!-- 排序、视图与写回控制栏 -->
             <div class="order-bar">
               <div class="order-left">
-                <span class="order-label">目录顺序</span>
+                <div class="seg-group" role="group" aria-label="视图模式">
+                  <button class="seg-btn view-mode-btn active" data-view-mode="list" title="列表视图">列表</button>
+                  <button class="seg-btn view-mode-btn" data-view-mode="grid" title="大图标视图">大图标</button>
+                </div>
                 <div class="seg-group" role="group" aria-label="目录排序方式">
-                  <button class="seg-btn active" data-sort="raw">原始顺序</button>
-                  <button class="seg-btn" data-sort="name-asc">名称 A→Z</button>
-                  <button class="seg-btn" data-sort="name-desc">名称 Z→A</button>
+                  <button class="seg-btn sort-mode-btn active" data-sort="raw">原始顺序</button>
+                  <button class="seg-btn sort-mode-btn" data-sort="name-asc">名称 A→Z</button>
+                  <button class="seg-btn sort-mode-btn" data-sort="name-desc">名称 Z→A</button>
+                  <button class="seg-btn sort-mode-btn" data-sort="size-desc">大小 ↓</button>
                 </div>
                 <label class="check-inline">
                   <input type="checkbox" id="chk-dirs-first" checked />
@@ -197,9 +245,11 @@
                 </label>
               </div>
               <div class="order-right">
-                <button id="btn-write-order" class="btn btn-secondary btn-sm" title="将当前展示顺序写入目录 NAND 块并重算校验和">
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
-                  写入排序到目录
+                <button id="btn-write-order" class="btn btn-secondary btn-sm" title="将当前展示顺序写入当前目录 NAND 块并重算校验和">
+                  写入当前目录
+                </button>
+                <button id="btn-sort-all-dirs" class="btn btn-secondary btn-sm" title="按当前排序规则一次性整理并写回全盘所有用户目录">
+                  全盘整体排序
                 </button>
               </div>
             </div>
@@ -215,9 +265,9 @@
               </div>
             </div>
 
-            <!-- 文件列表（支持拖放文件直接导入当前目录） -->
+            <!-- 文件列表 / 大图标网格（支持拖放排序、拖入文件夹移动及外部文件导入） -->
             <div id="file-table-drop" class="table-wrap">
-              <table class="file-table">
+              <table id="file-table" class="file-table">
                 <thead>
                   <tr>
                     <th class="col-chk"><input type="checkbox" id="chk-select-all" aria-label="全选当前目录" /></th>
@@ -231,10 +281,11 @@
                 </thead>
                 <tbody id="file-tbody"></tbody>
               </table>
+              <div id="file-grid" class="file-grid hidden"></div>
             </div>
             <div class="table-foot">
               <span id="dir-summary">共 0 项</span>
-              <span class="foot-hint">提示：可直接将本地文件拖放到列表中导入当前目录</span>
+              <span class="foot-hint">支持拖拽项目排序、拖到文件夹或路径栏移动、或拖入本地文件导入</span>
             </div>
           </div>
 
@@ -387,11 +438,6 @@
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script defer src="src/gbk-codec.js"></script>
-  <script defer src="src/wqx-nand.js"></script>
-  <script defer src="src/wqx-archive.js"></script>
-  <script defer src="src/wqx-fs.js"></script>
-  <script defer src="src/wqx-ccg.js"></script>
-  <script defer src="src/app.js"></script>
+  <script type="module" src="/src/main.js"></script>
 </body>
 </html>
