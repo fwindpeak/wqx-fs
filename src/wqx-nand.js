@@ -2,14 +2,7 @@
  * 文曲星 NAND 物理块读写与校验算法模块
  * 1:1 对齐 wqx-nand-converter/src/core/wqxNand.ts 与 NC2000-wasm/nand.cpp
  */
-(function (root, factory) {
-  if (typeof module === 'object' && module.exports) {
-    module.exports = factory();
-  } else {
-    root.WqxNand = factory();
-  }
-})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
-  const PAGE_DATA_SIZE = 512;
+const PAGE_DATA_SIZE = 512;
   const PAGE_OOB_SIZE = 16;
   const PAGE_TOTAL_SIZE = 528;
   const PAGES_PER_BLOCK = 32;
@@ -263,24 +256,44 @@
     return { nand: out, blockCount, format, startBlock };
   }
 
-  return {
-    PAGE_DATA_SIZE,
-    PAGE_OOB_SIZE,
-    PAGE_TOTAL_SIZE,
-    PAGES_PER_BLOCK,
-    DATA_BLOCK_SIZE,
-    NAND_BLOCK_SIZE,
-    NAND_TRAILER_SIZE,
-    detectNandFormat,
-    calXorSum,
-    calEccCheck,
-    calBlockChecksum,
-    readPhysicalBlock,
-    writePhysicalBlock,
-    erasePhysicalBlock,
-    verifyPhysicalBlock,
-    inspectNand,
-    nandToData,
-    dataToNand,
-  };
-});
+export {
+  PAGE_DATA_SIZE,
+  PAGE_OOB_SIZE,
+  PAGE_TOTAL_SIZE,
+  PAGES_PER_BLOCK,
+  DATA_BLOCK_SIZE,
+  NAND_BLOCK_SIZE,
+  NAND_TRAILER_SIZE,
+  detectNandFormat,
+  calXorSum,
+  calEccCheck,
+  calBlockChecksum,
+  readPhysicalBlock,
+  writePhysicalBlock,
+  erasePhysicalBlock,
+  verifyPhysicalBlock,
+  inspectNand,
+  nandToData,
+  dataToNand,
+};
+
+export default {
+  PAGE_DATA_SIZE,
+  PAGE_OOB_SIZE,
+  PAGE_TOTAL_SIZE,
+  PAGES_PER_BLOCK,
+  DATA_BLOCK_SIZE,
+  NAND_BLOCK_SIZE,
+  NAND_TRAILER_SIZE,
+  detectNandFormat,
+  calXorSum,
+  calEccCheck,
+  calBlockChecksum,
+  readPhysicalBlock,
+  writePhysicalBlock,
+  erasePhysicalBlock,
+  verifyPhysicalBlock,
+  inspectNand,
+  nandToData,
+  dataToNand,
+};

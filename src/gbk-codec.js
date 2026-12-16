@@ -3,14 +3,7 @@
  * - 解码直接使用内置 TextDecoder('gbk')
  * - 编码在首次调用时通过 TextDecoder('gbk') 遍历 0x8140..0xFEFE 动态构建精准 Unicode -> GBK 映射表
  */
-(function (root, factory) {
-  if (typeof module === 'object' && module.exports) {
-    module.exports = factory();
-  } else {
-    root.WqxGbk = factory();
-  }
-})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
-  const gbkDecoder = new TextDecoder('gbk');
+const gbkDecoder = new TextDecoder('gbk');
   let unicodeToGbkMap = null;
 
   function ensureEncodeMap() {
@@ -84,11 +77,18 @@
     return out;
   }
 
-  return {
-    decodeGbk,
-    decodeName14,
-    encodeGbk,
-    encodeName14,
-    ensureEncodeMap,
-  };
-});
+export {
+  decodeGbk,
+  decodeName14,
+  encodeGbk,
+  encodeName14,
+  ensureEncodeMap,
+};
+
+export default {
+  decodeGbk,
+  decodeName14,
+  encodeGbk,
+  encodeName14,
+  ensureEncodeMap,
+};

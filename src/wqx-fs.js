@@ -6,14 +6,11 @@
  * - 完整解析目录树、直连块与单级间接块文件
  * - Copy-on-Write 安全写回：导入文件、新建文件夹、删除文件/空目录，同步维护 NOR 位图、Inode 与 NAND ECC/XOR/16-bit 块校验和
  */
-(function (root, factory) {
-  if (typeof module === 'object' && module.exports) {
-    module.exports = factory(require('./gbk-codec'), require('./wqx-nand'), require('./wqx-archive'));
-  } else {
-    root.WqxFs = factory(root.WqxGbk, root.WqxNand, root.WqxArchive);
-  }
-})(typeof globalThis !== 'undefined' ? globalThis : this, function (WqxGbk, WqxNand, WqxArchive) {
-  function readU16(buf, off) {
+import WqxGbk from './gbk-codec.js';
+import WqxNand from './wqx-nand.js';
+import WqxArchive from './wqx-archive.js';
+
+function readU16(buf, off) {
     return buf[off] | (buf[off + 1] << 8);
   }
 
@@ -1160,5 +1157,5 @@
     }
   }
 
-  return { WqxFileSystem };
-});
+export { WqxFileSystem };
+export default { WqxFileSystem };

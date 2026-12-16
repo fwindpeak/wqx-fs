@@ -2,6 +2,7 @@
   "name": "wqx-fs-font-studio",
   "version": "2.0.0",
   "private": true,
+  "type": "module",
   "description": "文曲星 NOR / NAND 镜像文件系统工作台与 CCG 字库工具",
   "scripts": {
     "dev": "vite",

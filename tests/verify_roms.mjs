@@ -10,13 +10,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-
-const require = createRequire(import.meta.url);
-const WqxNand = require('../src/wqx-nand.js');
-const WqxArchive = require('../src/wqx-archive.js');
-const { WqxFileSystem } = require('../src/wqx-fs.js');
-const { WqxCcgFont } = require('../src/wqx-ccg.js');
+import WqxNand from '../src/wqx-nand.js';
+import WqxArchive from '../src/wqx-archive.js';
+import { WqxFileSystem } from '../src/wqx-fs.js';
+import { WqxCcgFont } from '../src/wqx-ccg.js';
 
 const romsDir = process.argv[2] || path.resolve(process.cwd(), 'roms');
 

@@ -1,19 +1,11 @@
 /**
  * 文曲星固件容器、压缩包（ZIP / GZIP / .lavadevice）与模拟器格式适配模块
  * 参考 NC2000-wasm (nor.cpp / nand.cpp / comm.cpp / lavadevice.ts)
- * 零外部依赖，兼容浏览器与 Node.js
+ * 零外部依赖，基于原生 Web Streams API，兼容浏览器、Node.js 18+ 与 Bun
  */
-(function (root, factory) {
-  if (typeof module === 'object' && module.exports) {
-    module.exports = factory(require('./wqx-nand'));
-  } else {
-    root.WqxArchive = factory(root.WqxNand);
-  }
-})(typeof globalThis !== 'undefined' ? globalThis : this, function (WqxNand) {
-  const isNode = typeof process !== 'undefined' && process.versions && process.versions.node;
-  const nodeZlib = isNode && typeof require === 'function' ? require(['node', 'zlib'].join(':')) : null;
+import WqxNand from './wqx-nand.js';
 
-  const SIG_LOCAL_FILE_HEADER = 0x04034b50;
+const SIG_LOCAL_FILE_HEADER = 0x04034b50;
   const SIG_CENTRAL_DIR_HEADER = 0x02014b50;
   const SIG_EOCD = 0x06054b50;
   const NAND0_SIZE = 64 * 528; // 33,792 bytes (Chip Block 0..1)
@@ -51,11 +43,8 @@
   }
 
   async function gunzip(bytes) {
-    if (nodeZlib) {
-      return new Uint8Array(nodeZlib.gunzipSync(bytes));
-    }
     if (typeof DecompressionStream === 'undefined') {
-      throw new Error('当前浏览器不支持原生 gzip 解压，请先解压后再导入');
+      throw new Error('当前环境不支持原生 gzip 解压，请先解压后再导入');
     }
     const copy = new Uint8Array(bytes.byteLength);
     copy.set(bytes);
@@ -64,11 +53,8 @@
   }
 
   async function gzip(bytes) {
-    if (nodeZlib) {
-      return new Uint8Array(nodeZlib.gzipSync(bytes));
-    }
     if (typeof CompressionStream === 'undefined') {
-      throw new Error('当前浏览器不支持原生 gzip 压缩');
+      throw new Error('当前环境不支持原生 gzip 压缩');
     }
     const copy = new Uint8Array(bytes.byteLength);
     copy.set(bytes);
@@ -77,11 +63,8 @@
   }
 
   async function inflateRaw(bytes) {
-    if (nodeZlib) {
-      return new Uint8Array(nodeZlib.inflateRawSync(bytes));
-    }
     if (typeof DecompressionStream === 'undefined') {
-      throw new Error('当前浏览器不支持原生 deflate-raw 解压');
+      throw new Error('当前环境不支持原生 deflate-raw 解压');
     }
     const copy = new Uint8Array(bytes.byteLength);
     copy.set(bytes);
@@ -90,9 +73,6 @@
   }
 
   async function deflateRaw(bytes) {
-    if (nodeZlib) {
-      return new Uint8Array(nodeZlib.deflateRawSync(bytes));
-    }
     if (typeof CompressionStream === 'undefined') {
       return null;
     }
@@ -559,21 +539,38 @@
     return result;
   }
 
-  return {
-    NAND0_SIZE,
-    crc32,
-    isGzipBuffer,
-    isZipBuffer,
-    gunzip,
-    gzip,
-    readZip,
-    createZip,
-    swapNorHalfBanks,
-    detectAndNormalizeNor,
-    encodeNorForFormat,
-    normalizeNandImage,
-    encodeNandForLayout,
-    synthesizeNand0,
-    parseFirmwareBundle,
-  };
-});
+export {
+  NAND0_SIZE,
+  crc32,
+  isGzipBuffer,
+  isZipBuffer,
+  gunzip,
+  gzip,
+  readZip,
+  createZip,
+  swapNorHalfBanks,
+  detectAndNormalizeNor,
+  encodeNorForFormat,
+  normalizeNandImage,
+  encodeNandForLayout,
+  synthesizeNand0,
+  parseFirmwareBundle,
+};
+
+export default {
+  NAND0_SIZE,
+  crc32,
+  isGzipBuffer,
+  isZipBuffer,
+  gunzip,
+  gzip,
+  readZip,
+  createZip,
+  swapNorHalfBanks,
+  detectAndNormalizeNor,
+  encodeNorForFormat,
+  normalizeNandImage,
+  encodeNandForLayout,
+  synthesizeNand0,
+  parseFirmwareBundle,
+};

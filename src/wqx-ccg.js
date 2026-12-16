@@ -2,14 +2,9 @@
  * 文曲星 CCG.BIN 字库与 570 图标解析、渲染与导出模块
  * 经过 nc2000 真实 /sysdir/CCG.BIN (1,212,416 B) 逐像素验证
  */
-(function (root, factory) {
-  if (typeof module === 'object' && module.exports) {
-    module.exports = factory(require('./gbk-codec'));
-  } else {
-    root.WqxCcg = factory(root.WqxGbk);
-  }
-})(typeof globalThis !== 'undefined' ? globalThis : this, function (WqxGbk) {
-  const SECTIONS = {
+import WqxGbk from './gbk-codec.js';
+
+const SECTIONS = {
     ASCII_8X16: { off: 0x000000, count: 160, w: 8, h: 16, bpg: 16 },
     ASCII_8X8:  { off: 0x001000, count: 256, w: 8, h: 8,  bpg: 8 },
     ASCII_8X10: { off: 0x001800, count: 256, w: 8, h: 10, bpg: 10 },
@@ -199,5 +194,5 @@
     }
   }
 
-  return { SECTIONS, WqxCcgFont };
-});
+export { SECTIONS, WqxCcgFont };
+export default { SECTIONS, WqxCcgFont };

@@ -1,10 +1,13 @@
 /**
  * WQX Studio — 文曲星镜像文件系统工作台交互控制器（零外部依赖）
  */
-(function () {
-  const { WqxGbk, WqxNand, WqxArchive, WqxFs, WqxCcg } = window;
+import WqxGbk from './gbk-codec.js';
+import WqxNand from './wqx-nand.js';
+import WqxArchive from './wqx-archive.js';
+import WqxFs from './wqx-fs.js';
+import WqxCcg from './wqx-ccg.js';
 
-  const state = {
+const state = {
     norBytes: null,
     norName: '',
     nandBytes: null,
@@ -1678,4 +1681,3 @@
     downloadBlob(res.nand, `${state.convDatName || 'output'}.nand`);
     showToast(`已生成 ${res.blockCount} 块 .nand 镜像（${format}）`);
   });
-})();
